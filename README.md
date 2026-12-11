@@ -14,6 +14,7 @@ Called from an `issue_comment` workflow. A comment with a line that reads `/take
 | ----------------- | ------ | ------------------------------ | ----------------------------------------------------- |
 | `max-open-claims` | number | `3`                            | Open issues one contributor can hold at a time        |
 | `claim-labels`    | string | `help wanted,good first issue` | Comma-separated labels that open an issue for `/take` |
+| `available-issues-url` | string | (empty) | Link in replies that direct a contributor to another issue |
 
 Job permissions to grant: `issues: write`, `pull-requests: read`.
 
