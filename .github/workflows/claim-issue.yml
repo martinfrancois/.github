@@ -18,6 +18,9 @@ on:
         description: Comma-separated labels that open an issue for `/take`.
         type: string
         default: help wanted,good first issue
+      blocking-labels:
+        description: Labels that prevent a claim. When set, open issue dependencies also prevent claims.
+        type: string
       available-issues-url:
         description: Link to issues a contributor can claim when this one is unavailable.
         type: string
@@ -33,6 +36,7 @@ jobs:
       pull-requests: read
     env:
       MAX_OPEN_CLAIMS: ${{ inputs.max-open-claims }}
+      BLOCKING_LABELS: ${{ inputs.blocking-labels }}
       AVAILABLE_ISSUES_URL: ${{ inputs.available-issues-url }}
       CLAIM_LABELS: ${{ inputs.claim-labels }}
     steps:
@@ -100,10 +104,15 @@ jobs:
                 return `This issue doesn't have the ${labelList} label, so it isn't open for contributions yet. martinfrancois will get back to you here.`;
               }
 
+              const blockingLabels = (process.env.BLOCKING_LABELS || "").split(",").map((l) => l.trim()).filter(Boolean);
+              if (blockingLabels.some((label) => labels.includes(label))) {
+                return `This issue is waiting and cannot be claimed yet. ${pickAnother}`;
+              }
               const { repository } = await github.graphql(
-                `query($owner: String!, $repo: String!, $number: Int!) {
+                `query($owner: String!, $repo: String!, $number: Int!, $checkDependencies: Boolean!) {
                   repository(owner: $owner, name: $repo) {
                     issue(number: $number) {
+                      issueDependenciesSummary @include(if: $checkDependencies) { blockedBy }
                       closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
                         nodes { number author { login } }
                       }
@@ -124,8 +133,11 @@ jobs:
                     }
                   }
                 }`,
-                { owner, repo, number },
+                { owner, repo, number, checkDependencies: blockingLabels.length > 0 },
               );
+              if (repository.issue.issueDependenciesSummary?.blockedBy > 0) {
+                return `An open issue blocks this one. ${pickAnother}`;
+              }
               const linked = repository.issue.closedByPullRequestsReferences.nodes;
               const mentioned = repository.issue.timelineItems.nodes
                 .map((n) => n.source)
