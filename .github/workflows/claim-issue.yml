@@ -18,6 +18,9 @@ on:
         description: Comma-separated labels that open an issue for `/take`.
         type: string
         default: help wanted,good first issue
+      available-issues-url:
+        description: Link to issues a contributor can claim when this one is unavailable.
+        type: string
 permissions: {}
 jobs:
   claim:
@@ -30,6 +33,7 @@ jobs:
       pull-requests: read
     env:
       MAX_OPEN_CLAIMS: ${{ inputs.max-open-claims }}
+      AVAILABLE_ISSUES_URL: ${{ inputs.available-issues-url }}
       CLAIM_LABELS: ${{ inputs.claim-labels }}
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -68,7 +72,10 @@ jobs:
 
             const claimLabels = process.env.CLAIM_LABELS.split(",").map((l) => l.trim());
             const labelList = claimLabels.map((l) => `\`${l}\``).join(" or ");
-            const pickAnother = `Please pick another one from the ${labelList} list.`;
+            const available = process.env.AVAILABLE_ISSUES_URL;
+            const pickAnother = available
+              ? `Please [choose an issue open to contributors](${available}).`
+              : `Please pick another one from the ${labelList} list.`;
 
             // Returns why `/take` can't assign the commenter, or nothing when
             // it can.
@@ -89,6 +96,7 @@ jobs:
               }
               const labels = issue.labels.map((l) => l.name);
               if (!claimLabels.some((l) => labels.includes(l))) {
+                if (available) return `We are not asking for outside contributions on this issue. ${pickAnother}`;
                 return `This issue doesn't have the ${labelList} label, so it isn't open for contributions yet. martinfrancois will get back to you here.`;
               }
 
