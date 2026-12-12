@@ -35,9 +35,10 @@ on:
 permissions: {}
 jobs:
   check:
-    # One scan at a time per repository, whatever triggers the caller.
+    # A burst of claims must not cancel a pending scheduled scan.
+    # Serialize claim cleanups for the same issue independently.
     concurrency:
-      group: pr-claim-check-scan-${{ github.repository }}
+      group: pr-claim-check-scan-${{ github.repository }}-${{ inputs.cleanup-only && github.event.issue.number || 'full' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -161,6 +162,8 @@ jobs:
               const issues = pr.closingIssuesReferences.nodes.filter(
                 (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
               );
+              const claimed = cleanupOnly && context.payload.issue?.number;
+              if (claimed && !issues.some((issue) => issue.number === claimed)) continue;
               // An earlier warning can outlive both its label and closing reference.
               if (!issues.length && !labelled && !deleteResolved && !cleanupOnly) continue;
 
@@ -176,7 +179,7 @@ jobs:
                 (c) => c.user?.type === "Bot" && c.user.login === "github-actions[bot]" &&
                   c.body?.startsWith(marker + "\n"),
               );
-              if (cleanupOnly && !existing) continue;
+              if (cleanupOnly && !existing && (problems.length || !labelled)) continue;
               const reported = existing ? findingsOf(existing.body) : undefined;
               const resolved = reported === "none" || existing?.body.includes(
                 "Thanks, everything this check raised earlier is resolved.",

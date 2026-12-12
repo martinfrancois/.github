@@ -21,7 +21,7 @@ const warning = {
 
 async function scan({ comments = [warning], assignees = ["alex"], other = false,
                       labelled = true, cleanup = true, remove = true, deleted = false,
-                      incomplete = false, references = true, events = [] } = {}) {
+                      incomplete = false, references = true, events = [], issue, onLookup } = {}) {
   const calls = [];
   const pr = {
     number: 683, createdAt: "2026-12-10", authorAssociation: "CONTRIBUTOR",
@@ -45,9 +45,9 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
     };
   }
   await check({
-    rest: { issues }, paginate: async method => method === issues.listEvents ? events : comments,
+    rest: { issues }, paginate: async method => { onLookup?.(); return method === issues.listEvents ? events : comments; },
     graphql: async () => ({ repository: { pullRequests: { nodes: [pr], pageInfo: {} } } }),
-  }, { repo }, { info() {} }, { env: {
+  }, { repo, payload: { issue } }, { info() {} }, { env: {
     CONFLICT_LABEL: "claim conflict", SKIP_OPENED_BEFORE: "2026-11-09",
     CLEANUP_ONLY: String(cleanup), DELETE_RESOLVED: String(remove),
   } });
@@ -151,4 +151,16 @@ test("cleanup can edit a warning without a label or closing reference", async ()
   const calls = await scan({ references: false, labelled: false, remove: false });
   assert.equal(calls[0][0], "updateComment");
   assert.match(calls[0][1].body, /findings: none/);
+});
+
+test("a claim only reads comments on PRs closing that issue", async () => {
+  const unrelated = { issue: { number: 9 }, onLookup: () => assert.fail("unexpected lookup") };
+  assert.deepEqual(await scan(unrelated), []);
+  assert.equal((await scan({ issue: { number: 681 } }))[1][0], "deleteComment");
+});
+
+test("cleanup also clears a resolved label if the warning is gone", async () => {
+  const calls = await scan({ comments: [] });
+  assert.deepEqual(calls.map(([op]) => op), ["removeLabel"]);
+  assert.deepEqual(await scan({ comments: [], other: true }), []);
 });
