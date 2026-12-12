@@ -21,10 +21,10 @@ const warning = {
 
 async function scan({ comments = [warning], assignees = ["alex"], other = false,
                       labelled = true, cleanup = true, remove = true, deleted = false,
-                      incomplete = false, references = true, events = [], issue, onLookup, queries = [], claimedDuringPost = false } = {}) {
+                      incomplete = false, references = true, events = [], issue, onLookup, queries = [], claimedDuringPost = false, rivalAtLookup = false, old = false } = {}) {
   const calls = [];
   const pr = {
-    number: 683, state: "OPEN", repository: { nameWithOwner: "team/project" }, createdAt: "2026-12-10", authorAssociation: "CONTRIBUTOR",
+    number: 683, state: "OPEN", repository: { nameWithOwner: "team/project" }, createdAt: old ? "2026-10-01" : "2026-12-10", authorAssociation: "CONTRIBUTOR",
     author: { __typename: "User", login: "alex" },
     labels: { nodes: labelled ? [{ name: "claim conflict" }] : [] },
     closingIssuesReferences: {
@@ -42,6 +42,7 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
     issues[op] = async args => {
       calls.push([op, args]);
       if (claimedDuringPost && op === "createComment") {
+        if (old) pr.labels.nodes = [];
         comments = [{ ...warning, body: args.body }];
         pr.closingIssuesReferences.nodes[0].assignees.nodes = [{ login: "alex" }];
       }
@@ -49,7 +50,14 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
     };
   }
   await check({
-    rest: { issues }, paginate: async method => { onLookup?.(); return method === issues.listEvents ? events : comments; },
+    rest: { issues },
+    paginate: async method => {
+      onLookup?.();
+      if (rivalAtLookup) {
+        pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [{ number: 777 }];
+      }
+      return method === issues.listEvents ? events : comments;
+    },
     graphql: async (query, variables) => {
       queries.push({query, variables});
       const page = { nodes: [structuredClone(pr)], pageInfo: {} };
@@ -189,4 +197,15 @@ test("a scheduled warning posted during a claim is removed on the live recheck",
 test("a warning removed by another run does not interrupt a scan", async () => {
   const calls = await scan({ cleanup: false, other: true, deleted: true });
   assert.deepEqual(calls.map(([op]) => op), ["updateComment"]);
+});
+
+test("a competing PR linked before cleanup keeps the updated warning", async () => {
+  const comments = [{ ...warning, body: warning.body.replace("#681:unassigned", "#681:open:777") }];
+  const calls = await scan({ comments, rivalAtLookup: true });
+  assert.deepEqual(calls, []);
+});
+
+test("a scheduled scan undoes its own stale post even on an older PR", async () => {
+  const calls = await scan({ cleanup: false, comments: [], assignees: [], claimedDuringPost: true, old: true });
+  assert.deepEqual(calls.map(([op]) => op), ["createComment", "deleteComment"]);
 });
