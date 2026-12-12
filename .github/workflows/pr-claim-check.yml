@@ -219,7 +219,10 @@ jobs:
               if (!eligible(pr)) continue;
               const labelled = hasLabel(pr);
               const author = pr.author.login;
-              const problems = problemsOf(pr, issuesOf(pr), author);
+              const issues = issuesOf(pr);
+              if (claimed && !issues.some((issue) => issue.number === claimed)) continue;
+              const problems = problemsOf(pr, issues, author);
+              if (!labelled && Date.parse(pr.createdAt) < skipOpenedBefore && problems.length) continue;
               if (cleanupOnly && !existing && (problems.length || !labelled)) continue;
               const reported = existing ? findingsOf(existing.body) : undefined;
               const resolved = reported === "none" || existing?.body.includes(

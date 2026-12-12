@@ -228,3 +228,18 @@ test("the default scan resolves its warning when both the reference and label di
   assert.equal(calls[0][0], "updateComment");
   assert.match(calls[0][1].body, /findings: none/);
 });
+
+test("a newly unlabelled older PR receives no new warning", async () => {
+  const calls = await scan({ cleanup: false, old: true, comments: [], assignees: [], onLookup(pr) {
+    pr.labels.nodes = [];
+  }});
+  assert.deepEqual(calls, []);
+});
+
+test("cleanup leaves a PR alone when it now closes a different issue", async () => {
+  const calls = await scan({ issue: { number: 681 }, onLookup(pr) {
+    pr.closingIssuesReferences.nodes[0].number = 682;
+    pr.closingIssuesReferences.nodes[0].assignees.nodes = [];
+  }});
+  assert.deepEqual(calls, []);
+});
