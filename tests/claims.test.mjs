@@ -52,7 +52,7 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
   await check({
     rest: { issues },
     paginate: async method => {
-      onLookup?.();
+      onLookup?.(pr);
       if (rivalAtLookup) {
         pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [{ number: 777 }];
       }
@@ -208,4 +208,23 @@ test("a competing PR linked before cleanup keeps the updated warning", async () 
 test("a scheduled scan undoes its own stale post even on an older PR", async () => {
   const calls = await scan({ cleanup: false, comments: [], assignees: [], claimedDuringPost: true, old: true });
   assert.deepEqual(calls.map(([op]) => op), ["createComment", "deleteComment"]);
+});
+
+test("a label edit does not trigger a second read of comments against stale findings", async () => {
+  let reads = 0;
+  const calls = await scan({ onLookup(pr) {
+    if (++reads === 1) pr.labels.nodes.push({ name: "bug" });
+    else pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [{ number: 777 }];
+  }});
+  assert.equal(reads, 1);
+  assert.equal(calls[1][0], "deleteComment");
+});
+
+test("the default scan resolves its warning when both the reference and label disappear", async () => {
+  const calls = await scan({ cleanup: false, remove: false, onLookup(pr) {
+    pr.labels.nodes = [];
+    pr.closingIssuesReferences.nodes = [];
+  }});
+  assert.equal(calls[0][0], "updateComment");
+  assert.match(calls[0][1].body, /findings: none/);
 });

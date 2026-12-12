@@ -183,36 +183,43 @@ jobs:
               );
               return repository.pullRequest;
             };
-            const refreshed = new Set();
+            const eligible = (pr) => pr?.state === "OPEN" &&
+              pr.repository.nameWithOwner === `${owner}/${repo}` &&
+              pr.author && pr.author.__typename !== "Bot" &&
+              !["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.authorAssociation);
+            const hasLabel = (pr) => pr.labels.nodes.some((l) => l.name === label);
+            const issuesOf = (pr) => pr.closingIssuesReferences.nodes.filter(
+              (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
+            );
             const rechecked = new Set();
-            for (const pr of pullRequests) {
-              if (pr.state !== "OPEN" || pr.repository.nameWithOwner !== `${owner}/${repo}`) continue;
-              // Maintainers may open a pull request for any issue, and bots
-              // don't claim issues. A deleted account has no author.
-              if (!pr.author || pr.author.__typename === "Bot") continue;
-              if (["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.authorAssociation)) continue;
-
-              const labelled = pr.labels.nodes.some((l) => l.name === label);
-              if (!labelled && !rechecked.has(pr.number) && Date.parse(pr.createdAt) < skipOpenedBefore) continue;
-              const issues = pr.closingIssuesReferences.nodes.filter(
-                (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
-              );
-              if (claimed && !issues.some((issue) => issue.number === claimed)) continue;
-              // An earlier warning can outlive both its label and closing reference.
-              if (!issues.length && !labelled && !deleteResolved && !cleanupOnly) continue;
-
-              const author = pr.author.login;
-              const problems = problemsOf(pr, issues, author);
+            for (const candidate of pullRequests) {
+              if (!eligible(candidate)) continue;
+              const labelledBefore = hasLabel(candidate);
+              const initial = issuesOf(candidate);
+              if (claimed && !initial.some((issue) => issue.number === claimed)) continue;
+              if (!rechecked.has(candidate.number) && !labelledBefore) {
+                if (Date.parse(candidate.createdAt) < skipOpenedBefore) continue;
+                if (!initial.length && !deleteResolved && !cleanupOnly) continue;
+              }
               const comments = await github.paginate(github.rest.issues.listComments, {
                 owner,
                 repo,
-                issue_number: pr.number,
+                issue_number: candidate.number,
                 per_page: 100,
               });
               const existing = comments.find(
                 (c) => c.user?.type === "Bot" && c.user.login === "github-actions[bot]" &&
                   c.body?.startsWith(marker + "\n"),
               );
+              if (!existing && !labelledBefore && (cleanupOnly || !initial.length)) continue;
+              // Use the assignments and competing PRs as they stand after
+              // reading comments. Keep the comment we just saw, even if a
+              // maintainer removed its label and closing reference meanwhile.
+              const pr = await refresh(candidate);
+              if (!eligible(pr)) continue;
+              const labelled = hasLabel(pr);
+              const author = pr.author.login;
+              const problems = problemsOf(pr, issuesOf(pr), author);
               if (cleanupOnly && !existing && (problems.length || !labelled)) continue;
               const reported = existing ? findingsOf(existing.body) : undefined;
               const resolved = reported === "none" || existing?.body.includes(
@@ -225,17 +232,6 @@ jobs:
                 continue;
               }
 
-              // A new assignment or competing PR can change the findings
-              // while we page through comments. Check before clearing them.
-              if (!problems.length && (existing || labelled) && !refreshed.has(pr.number)) {
-                refreshed.add(pr.number);
-                const live = await refresh(pr);
-                if (!live) continue;
-                if (JSON.stringify(live) !== JSON.stringify(pr)) {
-                  pullRequests.push(live);
-                  continue;
-                }
-              }
               if (problems.length === 0) {
                 // The findings cleared, for example after a `/take`, an
                 // assignment by a maintainer or the other pull request closing.
