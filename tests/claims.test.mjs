@@ -133,3 +133,22 @@ test("a returning conflict respects manual removal of the label", async () => {
   const automatic = await scan({ ...options, events: [{ ...event, actor: warning.user }] });
   assert.deepEqual(automatic.map(([op]) => op), ["addLabels", "createComment"]);
 });
+
+test("scheduled scans remember manual label removal even without deletion enabled", async () => {
+  const events = [{ event: "unlabeled", label: { name: "claim conflict" }, actor: {login:"sam"} }];
+  const calls = await scan({ events, comments: [], labelled: false, assignees: [], cleanup: false, remove: false });
+  assert.deepEqual(calls.map(([op]) => op), ["createComment"]);
+});
+
+test("an incomplete result with a known conflict supersedes a resolution notice", async () => {
+  const comments = [{ ...warning, body: warning.body.replace("#681:unassigned", "none") }];
+  const calls = await scan({ comments, incomplete: true, other: true, labelled: false });
+  assert.equal(calls[0][0], "updateComment");
+  assert.match(calls[0][1].body, /#777/);
+});
+
+test("cleanup can edit a warning without a label or closing reference", async () => {
+  const calls = await scan({ references: false, labelled: false, remove: false });
+  assert.equal(calls[0][0], "updateComment");
+  assert.match(calls[0][1].body, /findings: none/);
+});

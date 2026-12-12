@@ -161,9 +161,8 @@ jobs:
               const issues = pr.closingIssuesReferences.nodes.filter(
                 (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
               );
-              // A pull request that closes no issue here and has no label never
-              // had anything to report, so it costs no further calls.
-              if (issues.length === 0 && !labelled && !deleteResolved) continue;
+              // An earlier warning can outlive both its label and closing reference.
+              if (!issues.length && !labelled && !deleteResolved && !cleanupOnly) continue;
 
               const author = pr.author.login;
               const problems = problemsOf(pr, issues, author);
@@ -178,13 +177,16 @@ jobs:
                   c.body?.startsWith(marker + "\n"),
               );
               if (cleanupOnly && !existing) continue;
+              const reported = existing ? findingsOf(existing.body) : undefined;
+              const resolved = reported === "none" || existing?.body.includes(
+                "Thanks, everything this check raised earlier is resolved.",
+              );
               // An unseen issue can still have a conflict. Report known
               // problems on a new PR but preserve any earlier findings.
-              if (pr.closingIssuesReferences.pageInfo.hasNextPage && (existing || !problems.length)) {
+              if (pr.closingIssuesReferences.pageInfo.hasNextPage && ((existing && !resolved) || !problems.length)) {
                 core.info(`#${pr.number}: incomplete closing references, keeping existing findings`);
                 continue;
               }
-              const reported = existing ? findingsOf(existing.body) : undefined;
 
               if (problems.length === 0) {
                 // The findings cleared, for example after a `/take`, an
@@ -234,7 +236,7 @@ jobs:
               } else {
                 // After cleanup the old warning no longer records that
                 // a maintainer removed the label. Check the issue events.
-                const events = deleteResolved && !labelled
+                const events = !labelled
                   ? await github.paginate(github.rest.issues.listEvents, {
                       owner, repo, issue_number: pr.number, per_page: 100,
                     })
