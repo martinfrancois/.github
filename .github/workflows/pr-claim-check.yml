@@ -16,6 +16,14 @@ name: PR claim check
 on:
   workflow_call:
     inputs:
+      cleanup-only:
+        description: Only revisit existing warnings after a successful claim. Never open new warnings.
+        type: boolean
+        default: false
+      delete-resolved:
+        description: Delete this workflow's comments when all conflicts clear.
+        type: boolean
+        default: false
       conflict-label:
         description: Label added to a pull request with a claim conflict. It must exist in the repository.
         type: string
@@ -27,9 +35,10 @@ on:
 permissions: {}
 jobs:
   check:
-    # One scan at a time per repository, whatever triggers the caller.
+    # A burst of claims must not cancel a pending scheduled scan.
+    # Serialize claim cleanups for the same issue independently.
     concurrency:
-      group: pr-claim-check-scan-${{ github.repository }}
+      group: pr-claim-check-scan-${{ github.repository }}-${{ inputs.cleanup-only && github.event.issue.number || 'full' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -37,6 +46,8 @@ jobs:
       issues: read
       pull-requests: write
     env:
+      CLEANUP_ONLY: ${{ inputs.cleanup-only }}
+      DELETE_RESOLVED: ${{ inputs.delete-resolved }}
       CONFLICT_LABEL: ${{ inputs.conflict-label }}
       SKIP_OPENED_BEFORE: ${{ inputs.skip-opened-before }}
     steps:
@@ -44,6 +55,8 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
+            const cleanupOnly = process.env.CLEANUP_ONLY === "true";
+            const deleteResolved = process.env.DELETE_RESOLVED === "true";
             const label = process.env.CONFLICT_LABEL;
             const skipOpenedBefore = Date.parse(process.env.SKIP_OPENED_BEFORE);
             if (Number.isNaN(skipOpenedBefore)) {
@@ -57,40 +70,62 @@ jobs:
 
             // GitHub resolves the closing keywords itself; read its answer
             // instead of parsing the descriptions.
+            const fields = `
+              state
+              repository { nameWithOwner }
+              number
+              createdAt
+              authorAssociation
+              author { __typename login }
+              labels(first: 50) { nodes { name } }
+              closingIssuesReferences(first: 10) {
+                pageInfo { hasNextPage }
+                nodes {
+                  number
+                  repository { nameWithOwner }
+                  assignees(first: 10) { nodes { login } }
+                  closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+                    nodes { number }
+                  }
+                }
+              }
+            `;
+            const claimed = cleanupOnly && context.payload.issue?.number;
+            const pageFields = `pageInfo { hasNextPage endCursor } nodes { ${fields} }`;
+            const query = claimed
+              ? `query($owner: String!, $repo: String!, $after: String, $claimed: Int!) {
+                   repository(owner: $owner, name: $repo) {
+                     issue(number: $claimed) {
+                       closedByPullRequestsReferences(first: 50, after: $after, includeClosedPrs: false) {
+                         ${pageFields}
+                       }
+                     }
+                   }
+                 }`
+              : `query($owner: String!, $repo: String!, $after: String) {
+                   repository(owner: $owner, name: $repo) {
+                     pullRequests(states: OPEN, first: 50, after: $after) { ${pageFields} }
+                   }
+                 }`;
             const pullRequests = [];
             let after = null;
             do {
               const { repository } = await github.graphql(
-                `query($owner: String!, $repo: String!, $after: String) {
-                  repository(owner: $owner, name: $repo) {
-                    pullRequests(states: OPEN, first: 50, after: $after) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes {
-                        number
-                        createdAt
-                        authorAssociation
-                        author { __typename login }
-                        labels(first: 50) { nodes { name } }
-                        closingIssuesReferences(first: 10) {
-                          nodes {
-                            number
-                            repository { nameWithOwner }
-                            assignees(first: 10) { nodes { login } }
-                            closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
-                              nodes { number }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }`,
-                { owner, repo, after },
+                query, { owner, repo, after, ...(claimed ? { claimed } : {}) },
               );
-              const page = repository.pullRequests;
+              const page = claimed ? repository.issue.closedByPullRequestsReferences : repository.pullRequests;
               pullRequests.push(...page.nodes);
               after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
             } while (after);
+
+            const updateComment = async (id, body) => {
+              try {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: id, body });
+              } catch (error) {
+                // A concurrent cleanup already deleted this comment.
+                if (error.status !== 404) throw error;
+              }
+            };
 
             const problemsOf = (pr, issues, author) => {
               const problems = [];
@@ -137,34 +172,68 @@ jobs:
                 `@${author} Thanks, everything this check raised earlier is resolved.`,
               ].join("\n");
 
-            for (const pr of pullRequests) {
-              // Maintainers may open a pull request for any issue, and bots
-              // don't claim issues. A deleted account has no author.
-              if (!pr.author || pr.author.__typename === "Bot") continue;
-              if (["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.authorAssociation)) continue;
-
-              const labelled = pr.labels.nodes.some((l) => l.name === label);
-              if (!labelled && Date.parse(pr.createdAt) < skipOpenedBefore) continue;
-              const issues = pr.closingIssuesReferences.nodes.filter(
-                (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
+            const refresh = async (pr) => {
+              const { repository } = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!) {
+                   repository(owner: $owner, name: $repo) {
+                     pullRequest(number: $number) { ${fields} }
+                   }
+                 }`,
+                { owner, repo, number: pr.number },
               );
-              // A pull request that closes no issue here and has no label never
-              // had anything to report, so it costs no further calls.
-              if (issues.length === 0 && !labelled) continue;
-
-              const author = pr.author.login;
-              const problems = problemsOf(pr, issues, author);
+              return repository.pullRequest;
+            };
+            const eligible = (pr) => pr?.state === "OPEN" &&
+              pr.repository.nameWithOwner === `${owner}/${repo}` &&
+              pr.author && pr.author.__typename !== "Bot" &&
+              !["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.authorAssociation);
+            const hasLabel = (pr) => pr.labels.nodes.some((l) => l.name === label);
+            const issuesOf = (pr) => pr.closingIssuesReferences.nodes.filter(
+              (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
+            );
+            const rechecked = new Set();
+            for (const candidate of pullRequests) {
+              if (!eligible(candidate)) continue;
+              const labelledBefore = hasLabel(candidate);
+              const initial = issuesOf(candidate);
+              if (claimed && !initial.some((issue) => issue.number === claimed)) continue;
+              if (!rechecked.has(candidate.number) && !labelledBefore) {
+                if (Date.parse(candidate.createdAt) < skipOpenedBefore) continue;
+                if (!initial.length && !deleteResolved && !cleanupOnly) continue;
+              }
               const comments = await github.paginate(github.rest.issues.listComments, {
                 owner,
                 repo,
-                issue_number: pr.number,
+                issue_number: candidate.number,
                 per_page: 100,
               });
-              // Only a bot-written marker counts, so nobody can fake one.
               const existing = comments.find(
-                (c) => c.user?.type === "Bot" && c.body?.startsWith(marker),
+                (c) => c.user?.type === "Bot" && c.user.login === "github-actions[bot]" &&
+                  c.body?.startsWith(marker + "\n"),
               );
+              if (!existing && !labelledBefore && (cleanupOnly || !initial.length)) continue;
+              // Use the assignments and competing PRs as they stand after
+              // reading comments. Keep the comment we just saw, even if a
+              // maintainer removed its label and closing reference meanwhile.
+              const pr = await refresh(candidate);
+              if (!eligible(pr)) continue;
+              const labelled = hasLabel(pr);
+              const author = pr.author.login;
+              const issues = issuesOf(pr);
+              if (claimed && !issues.some((issue) => issue.number === claimed)) continue;
+              const problems = problemsOf(pr, issues, author);
+              if (!labelled && Date.parse(pr.createdAt) < skipOpenedBefore && problems.length) continue;
+              if (cleanupOnly && !existing && (problems.length || !labelled)) continue;
               const reported = existing ? findingsOf(existing.body) : undefined;
+              const resolved = reported === "none" || existing?.body.includes(
+                "Thanks, everything this check raised earlier is resolved.",
+              );
+              // An unseen issue can still have a conflict. Report known
+              // problems on a new PR but preserve any earlier findings.
+              if (pr.closingIssuesReferences.pageInfo.hasNextPage && ((existing && !resolved) || !problems.length)) {
+                core.info(`#${pr.number}: incomplete closing references, keeping existing findings`);
+                continue;
+              }
 
               if (problems.length === 0) {
                 // The findings cleared, for example after a `/take`, an
@@ -182,13 +251,15 @@ jobs:
                     if (error.status !== 404) throw error;
                   }
                 }
-                if (existing && reported !== "none") {
-                  await github.rest.issues.updateComment({
-                    owner,
-                    repo,
-                    comment_id: existing.id,
-                    body: resolvedBody(author),
-                  });
+                if (existing && deleteResolved) {
+                  try {
+                    await github.rest.issues.deleteComment({ owner, repo, comment_id: existing.id });
+                  } catch (error) {
+                    if (error.status !== 404) throw error;
+                  }
+                  core.info(`#${pr.number}: removed resolved claim warning`);
+                } else if (existing && reported !== "none") {
+                  await updateComment(existing.id, resolvedBody(author));
                   core.info(`#${pr.number}: resolved`);
                 }
                 continue;
@@ -198,25 +269,39 @@ jobs:
               if (reported === key) continue;
               const body = conflictBody(author, problems, key);
               if (existing) {
-                await github.rest.issues.updateComment({
-                  owner,
-                  repo,
-                  comment_id: existing.id,
-                  body,
-                });
+                await updateComment(existing.id, body);
               } else {
-                await github.rest.issues.addLabels({
-                  owner,
-                  repo,
-                  issue_number: pr.number,
-                  labels: [label],
-                });
+                // After cleanup the old warning no longer records that
+                // a maintainer removed the label. Check the issue events.
+                const events = !labelled
+                  ? await github.paginate(github.rest.issues.listEvents, {
+                      owner, repo, issue_number: pr.number, per_page: 100,
+                    })
+                  : [];
+                const removed = events.some((event) =>
+                  event.event === "unlabeled" && event.label?.name === label &&
+                  event.actor?.login !== "github-actions[bot]",
+                );
+                if (!labelled && !removed) {
+                  await github.rest.issues.addLabels({
+                    owner, repo, issue_number: pr.number, labels: [label],
+                  });
+                }
                 await github.rest.issues.createComment({
                   owner,
                   repo,
                   issue_number: pr.number,
                   body,
                 });
+              }
+              // A claim can finish between reading the page and publishing
+              // this warning. Reconcile changed references once after writing.
+              if (!rechecked.has(pr.number)) {
+                rechecked.add(pr.number);
+                const live = await refresh(pr);
+                if (live && JSON.stringify(live.closingIssuesReferences) !== JSON.stringify(pr.closingIssuesReferences)) {
+                  pullRequests.push(live);
+                }
               }
               core.info(`#${pr.number}: ${problems.map((p) => p.text).join(" ")}`);
             }

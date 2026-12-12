@@ -8,7 +8,7 @@ The flow exists so contributors don't spend time on pull requests that collide w
 
 ### `claim-issue.yml`
 
-Called from an `issue_comment` workflow. A comment with a line that reads `/take` (outside quotes and code) assigns the commenter if the issue has one of the claim labels, nobody holds it, no open pull request in the repository closes or mentions it, and the commenter holds fewer than `max-open-claims` open issues there. Otherwise it replies with the reason. If two claims race, the earlier assignment wins and the later claimer gets a reply. A request in plain words ("can I take this", "can I work on this", "assign me", and the other phrases listed in the workflow) gets one answer per person and issue saying whether `/take` would work; it never assigns anyone. Maintainers (`OWNER`, `MEMBER`, `COLLABORATOR`) have no cap. Comments on pull requests and comments from bots are ignored.
+Called from an `issue_comment` workflow. A comment with a line that reads `/take` (outside quotes and code) assigns the commenter if the issue has one of the claim labels, nobody holds it, no open pull request by someone else in the repository closes or mentions it, and the commenter holds fewer than `max-open-claims` open issues there. Otherwise it replies with the reason. If two claims race, the earlier assignment wins and the later claimer gets a reply. A request in plain words ("can I take this", "can I work on this", "assign me", and the other phrases listed in the workflow) gets one answer per person and issue saying whether `/take` would work; it never assigns anyone. Maintainers (`OWNER`, `MEMBER`, `COLLABORATOR`) have no cap. Comments on pull requests and comments from bots are ignored.
 
 | Input             | Type   | Default                        | Meaning                                               |
 | ----------------- | ------ | ------------------------------ | ----------------------------------------------------- |
@@ -32,10 +32,19 @@ Job permissions to grant: `issues: write`, `pull-requests: read`.
 
 ### `pr-claim-check.yml`
 
-Called from a scheduled workflow, because GitHub blocks `pull_request_target` by default on public repositories. It scans the open pull requests: one that closes an issue its author doesn't hold, or an issue that another open pull request already closes, gets one comment and the conflict label. Later runs edit the comment only when the findings change and never add the label again, so a label a maintainer removes stays removed. When the findings clear, the label goes and the comment says so. A pull request that closes no issue passes. Pull requests from maintainers and bots are skipped, and so are pull requests opened before `skip-opened-before` unless they carry the label. Scans in one repository never overlap. It reads metadata through the API only and never checks out or runs pull request code.
+The optional cleanup job below runs after `claim-issue.yml` returns `claimed` equal to
+`true`. The claim workflow sets that output only after it verifies the assignment and
+settles competing claims. The cleanup job reads current PR and issue metadata again.
+It keeps a warning when another conflict remains. If a PR lists more closing references
+than the query returns, the check leaves existing warnings alone.
+
+
+Called from a scheduled workflow, because GitHub blocks `pull_request_target` by default on public repositories. It scans the open pull requests: one that closes an issue its author doesn't hold, or an issue that another open pull request already closes, gets one comment and the conflict label. Later runs edit the comment only when the findings change and never add the label again, so a label a maintainer removes stays removed. When the findings clear, the check removes the label. By default it updates the comment to confirm resolution. With `delete-resolved` it deletes the marked GitHub Actions comment instead, including earlier resolution notices. A pull request that closes no issue passes. Pull requests from maintainers and bots are skipped, and so are pull requests opened before `skip-opened-before` unless they carry the label. Scheduled scans run one at a time. A successful claim only checks PRs closing that issue, with a separate concurrency group per issue. It reads metadata through the API only and never checks out or runs pull request code.
 
 | Input                | Type   | Default                | Meaning                                                                         |
 | -------------------- | ------ | ---------------------- | ------------------------------------------------------------------------------- |
+| `cleanup-only` | boolean | `false` | Refresh existing warnings without posting new ones. |
+| `delete-resolved` | boolean | `false` | Delete the warning once every conflict clears. |
 | `conflict-label`     | string | `claim conflict`       | Label for a pull request with a claim conflict; it must exist in the repository |
 | `skip-opened-before` | string | `2026-11-09T00:00:00Z` | Pull requests opened before this time (ISO 8601) aren't checked                 |
 
@@ -56,9 +65,19 @@ jobs:
     permissions:
       issues: write
       pull-requests: read
-    uses: martinfrancois/.github/.github/workflows/claim-issue.yml@<release commit SHA> # v1.2.0
+    uses: martinfrancois/.github/.github/workflows/claim-issue.yml@<release commit SHA> # v1.4.0
     with:
       max-open-claims: 3
+  cleanup:
+    needs: claim
+    if: needs.claim.outputs.claimed == 'true'
+    permissions:
+      issues: read
+      pull-requests: write
+    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.4.0
+    with:
+      cleanup-only: true
+      delete-resolved: true
 ```
 
 ```yaml
@@ -76,7 +95,7 @@ jobs:
     permissions:
       issues: write
       pull-requests: read
-    uses: martinfrancois/.github/.github/workflows/claim-reminders.yml@<release commit SHA> # v1.2.0
+    uses: martinfrancois/.github/.github/workflows/claim-reminders.yml@<release commit SHA> # v1.4.0
     with:
       nudge-after-days: 14
       unassign-after-days: 7
@@ -97,7 +116,7 @@ jobs:
     permissions:
       issues: read
       pull-requests: write
-    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.2.0
+    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.4.0
 ```
 
 The repository also needs the `claim conflict` label (or the label passed as `conflict-label`) and the claim labels.
@@ -113,6 +132,8 @@ GitHub turns off scheduled workflows in a public repository after 60 days withou
 - Comments made with `GITHUB_TOKEN` don't trigger workflows, and bot comments are skipped, so the workflows can't loop.
 
 ## Releases
+
+Run `node --test tests/*.test.mjs` and `actionlint` before submitting a change.
 
 Every change goes through a pull request. A release is a `vX.Y.Z` tag with a GitHub release; callers move to it through Renovate's pull requests. A change to inputs, replies or behavior that callers rely on is a new major version.
 

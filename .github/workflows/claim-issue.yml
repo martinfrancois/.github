@@ -9,6 +9,10 @@ name: Claim issue
 # gets one answer that says whether `/take` would work.
 on:
   workflow_call:
+    outputs:
+      claimed:
+        description: "'true' when GitHub assigned the issue to the commenter and the claim won any race."
+        value: ${{ jobs.claim.outputs.claimed }}
     inputs:
       max-open-claims:
         description: Open issues one contributor can hold at a time. Maintainers have no cap.
@@ -39,8 +43,11 @@ jobs:
       BLOCKING_LABELS: ${{ inputs.blocking-labels }}
       AVAILABLE_ISSUES_URL: ${{ inputs.available-issues-url }}
       CLAIM_LABELS: ${{ inputs.claim-labels }}
+    outputs:
+      claimed: ${{ steps.assign.outputs.claimed }}
     steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - id: assign
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -256,6 +263,7 @@ jobs:
                 return reply(`\`${first}\` claimed this issue just before you. ${pickAnother}`);
               }
             }
+            core.setOutput("claimed", "true");
             return reply(
               `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, please say so here so someone else can take it.`,
             );

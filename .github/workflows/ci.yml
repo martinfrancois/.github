@@ -18,6 +18,8 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - name: Test claim workflows with simulated API responses
+        run: node --test tests/*.test.mjs
       - name: Lint workflows
         # Go's checksum database verifies the module, so the version pin is
         # all actionlint needs.
