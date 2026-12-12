@@ -34,7 +34,8 @@ Job permissions to grant: `issues: write`, `pull-requests: read`.
 
 The optional cleanup job below runs after `claim-issue.yml` returns `claimed` equal to
 `true`. The claim workflow sets that output only after it verifies the assignment and
-settles competing claims. The cleanup job reads current PR and issue metadata again.
+settles competing claims. If GitHub fails to post the confirmation comment, the
+workflow logs a warning and cleanup still runs. The cleanup job reads current PR and issue metadata again.
 It keeps a warning when another conflict remains. If a PR lists more closing references
 than the query returns, the check leaves existing warnings alone.
 
@@ -65,7 +66,7 @@ jobs:
     permissions:
       issues: write
       pull-requests: read
-    uses: martinfrancois/.github/.github/workflows/claim-issue.yml@<release commit SHA> # v1.4.0
+    uses: martinfrancois/.github/.github/workflows/claim-issue.yml@<release commit SHA> # v1.4.1
     with:
       max-open-claims: 3
   cleanup:
@@ -74,7 +75,7 @@ jobs:
     permissions:
       issues: read
       pull-requests: write
-    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.4.0
+    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.4.1
     with:
       cleanup-only: true
       delete-resolved: true
@@ -95,7 +96,7 @@ jobs:
     permissions:
       issues: write
       pull-requests: read
-    uses: martinfrancois/.github/.github/workflows/claim-reminders.yml@<release commit SHA> # v1.4.0
+    uses: martinfrancois/.github/.github/workflows/claim-reminders.yml@<release commit SHA> # v1.4.1
     with:
       nudge-after-days: 14
       unassign-after-days: 7
@@ -116,7 +117,7 @@ jobs:
     permissions:
       issues: read
       pull-requests: write
-    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.4.0
+    uses: martinfrancois/.github/.github/workflows/pr-claim-check.yml@<release commit SHA> # v1.4.1
 ```
 
 The repository also needs the `claim conflict` label (or the label passed as `conflict-label`) and the claim labels.

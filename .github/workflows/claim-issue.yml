@@ -264,6 +264,10 @@ jobs:
               }
             }
             core.setOutput("claimed", "true");
-            return reply(
-              `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, please say so here so someone else can take it.`,
-            );
+            try {
+              await reply(
+                `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, please say so here so someone else can take it.`,
+              );
+            } catch {
+              core.warning("GitHub assigned the issue, but the confirmation comment failed.");
+            }

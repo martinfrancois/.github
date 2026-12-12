@@ -107,25 +107,47 @@ test("a cleanup scan never opens new warnings and scheduled scans still do", asy
   assert.equal((await scan({ cleanup: false, remove: false }))[1][0], "updateComment");
 });
 
+async function take({ outputs = {}, warnings = [], ...overrides } = {}) {
+  const issues = {
+    get: async () => ({ data: { state: "open", assignees: [], labels: [{ name: "help wanted" }] } }),
+    addAssignees: async () => ({ data: { assignees: [{ login: "alex" }] } }),
+    createComment() {},
+    ...overrides,
+  };
+  await claim({
+    rest: { issues }, paginate: async () => [],
+    graphql: async () => ({ repository: { issue: {
+      closedByPullRequestsReferences: { nodes: [{ number: 683, author: { login: "alex" } }] },
+      timelineItems: { nodes: [] },
+    } } }),
+  }, { repo, issue: { number: 681 }, payload: { comment: { body: "/take", user: { login: "alex" } } } },
+  { setOutput: (key, value) => { outputs[key] = value; }, warning: message => warnings.push(message) },
+  { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3", BLOCKING_LABELS: "" } });
+  return outputs;
+}
+
 test("only an assignment confirmed by GitHub signals cleanup", async () => {
-  for (const accepted of [true, false]) {
-    const outputs = {};
-    const issues = {
-      get: async () => ({ data: { state: "open", assignees: [], labels: [{name:"help wanted"}] } }),
-      addAssignees: async () => ({ data: { assignees: accepted ? [{ login: "alex" }] : [] } }),
-      createComment() {},
-    };
-    await claim({
-      rest: { issues }, paginate: async () => [],
-      graphql: async () => ({ repository: { issue: {
-        closedByPullRequestsReferences: { nodes: [{number:683,author:{login:"alex"}}] },
-        timelineItems: { nodes: [] },
-      } } }),
-    }, { repo, issue: {number:681}, payload: { comment: {body:"/take",user:{login:"alex"}} } },
-    { setOutput: (key, value) => { outputs[key] = value; } },
-    { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3", BLOCKING_LABELS: "" } });
-    assert.equal(outputs.claimed, accepted ? "true" : undefined);
-  }
+  assert.deepEqual(await take(), { claimed: "true" });
+  assert.deepEqual(await take({ addAssignees: async () => ({ data: { assignees: [] } }) }), {});
+});
+
+test("a failed confirmation comment warns without blocking cleanup", async () => {
+  const warnings = [];
+  const outputs = await take({
+    warnings,
+    async createComment() { throw Object.assign(new Error("private response"), { status: 502 }); },
+  });
+  assert.deepEqual(outputs, { claimed: "true" });
+  assert.deepEqual(warnings, ["GitHub assigned the issue, but the confirmation comment failed."]);
+});
+
+test("an assignment error fails the job without signalling cleanup", async () => {
+  const outputs = {};
+  await assert.rejects(take({
+    outputs,
+    async addAssignees() { throw new Error("assignment failed"); },
+  }), /assignment failed/);
+  assert.deepEqual(outputs, {});
 });
 
 test("unlabelled legacy notices also clear after removing the closing reference", async () => {
