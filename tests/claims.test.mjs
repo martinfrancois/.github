@@ -21,10 +21,10 @@ const warning = {
 
 async function scan({ comments = [warning], assignees = ["alex"], other = false,
                       labelled = true, cleanup = true, remove = true, deleted = false,
-                      incomplete = false, references = true, events = [], issue, onLookup } = {}) {
+                      incomplete = false, references = true, events = [], issue, onLookup, queries = [], claimedDuringPost = false } = {}) {
   const calls = [];
   const pr = {
-    number: 683, createdAt: "2026-12-10", authorAssociation: "CONTRIBUTOR",
+    number: 683, state: "OPEN", repository: { nameWithOwner: "team/project" }, createdAt: "2026-12-10", authorAssociation: "CONTRIBUTOR",
     author: { __typename: "User", login: "alex" },
     labels: { nodes: labelled ? [{ name: "claim conflict" }] : [] },
     closingIssuesReferences: {
@@ -41,12 +41,20 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
   for (const op of ["deleteComment", "updateComment", "createComment", "removeLabel", "addLabels"]) {
     issues[op] = async args => {
       calls.push([op, args]);
-      if (deleted && op === "deleteComment") throw Object.assign(new Error(), { status: 404 });
+      if (claimedDuringPost && op === "createComment") {
+        comments = [{ ...warning, body: args.body }];
+        pr.closingIssuesReferences.nodes[0].assignees.nodes = [{ login: "alex" }];
+      }
+      if (deleted && ["updateComment", "deleteComment"].includes(op)) throw Object.assign(new Error(), { status: 404 });
     };
   }
   await check({
     rest: { issues }, paginate: async method => { onLookup?.(); return method === issues.listEvents ? events : comments; },
-    graphql: async () => ({ repository: { pullRequests: { nodes: [pr], pageInfo: {} } } }),
+    graphql: async (query, variables) => {
+      queries.push({query, variables});
+      const page = { nodes: [structuredClone(pr)], pageInfo: {} };
+      return { repository: { pullRequests: page, issue: { closedByPullRequestsReferences: page }, pullRequest: page.nodes[0] } };
+    },
   }, { repo, payload: { issue } }, { info() {} }, { env: {
     CONFLICT_LABEL: "claim conflict", SKIP_OPENED_BEFORE: "2026-11-09",
     CLEANUP_ONLY: String(cleanup), DELETE_RESOLVED: String(remove),
@@ -163,4 +171,22 @@ test("cleanup also clears a resolved label if the warning is gone", async () => 
   const calls = await scan({ comments: [] });
   assert.deepEqual(calls.map(([op]) => op), ["removeLabel"]);
   assert.deepEqual(await scan({ comments: [], other: true }), []);
+});
+
+test("claim cleanup queries the linked PRs directly", async () => {
+  const queries = [];
+  await scan({ issue: { number: 681 }, queries });
+  assert.match(queries[0].query, /issue\(number: \$claimed\)/);
+  assert.doesNotMatch(queries[0].query, /pullRequests\(states: OPEN/);
+  assert.equal(queries[0].variables.claimed, 681);
+});
+
+test("a scheduled warning posted during a claim is removed on the live recheck", async () => {
+  const calls = await scan({ cleanup: false, comments: [], assignees: [], claimedDuringPost: true });
+  assert.deepEqual(calls.map(([op]) => op), ["createComment", "removeLabel", "deleteComment"]);
+});
+
+test("a warning removed by another run does not interrupt a scan", async () => {
+  const calls = await scan({ cleanup: false, other: true, deleted: true });
+  assert.deepEqual(calls.map(([op]) => op), ["updateComment"]);
 });
