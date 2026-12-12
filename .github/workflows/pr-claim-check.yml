@@ -158,17 +158,12 @@ jobs:
 
               const labelled = pr.labels.nodes.some((l) => l.name === label);
               if (!labelled && Date.parse(pr.createdAt) < skipOpenedBefore) continue;
-              // An unseen issue can still have a conflict.
-              if (pr.closingIssuesReferences.pageInfo.hasNextPage) {
-                core.info(`#${pr.number}: more than ten closing references, leaving warnings intact`);
-                continue;
-              }
               const issues = pr.closingIssuesReferences.nodes.filter(
                 (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
               );
               // A pull request that closes no issue here and has no label never
               // had anything to report, so it costs no further calls.
-              if (issues.length === 0 && !labelled) continue;
+              if (issues.length === 0 && !labelled && !deleteResolved) continue;
 
               const author = pr.author.login;
               const problems = problemsOf(pr, issues, author);
@@ -180,9 +175,15 @@ jobs:
               });
               const existing = comments.find(
                 (c) => c.user?.type === "Bot" && c.user.login === "github-actions[bot]" &&
-                  c.body?.startsWith(marker + "\n") && findingsOf(c.body) !== undefined,
+                  c.body?.startsWith(marker + "\n"),
               );
               if (cleanupOnly && !existing) continue;
+              // An unseen issue can still have a conflict. Report known
+              // problems on a new PR but preserve any earlier findings.
+              if (pr.closingIssuesReferences.pageInfo.hasNextPage && (existing || !problems.length)) {
+                core.info(`#${pr.number}: incomplete closing references, keeping existing findings`);
+                continue;
+              }
               const reported = existing ? findingsOf(existing.body) : undefined;
 
               if (problems.length === 0) {
@@ -231,12 +232,22 @@ jobs:
                   body,
                 });
               } else {
-                await github.rest.issues.addLabels({
-                  owner,
-                  repo,
-                  issue_number: pr.number,
-                  labels: [label],
-                });
+                // After cleanup the old warning no longer records that
+                // a maintainer removed the label. Check the issue events.
+                const events = deleteResolved && !labelled
+                  ? await github.paginate(github.rest.issues.listEvents, {
+                      owner, repo, issue_number: pr.number, per_page: 100,
+                    })
+                  : [];
+                const removed = events.some((event) =>
+                  event.event === "unlabeled" && event.label?.name === label &&
+                  event.actor?.login !== "github-actions[bot]",
+                );
+                if (!labelled && !removed) {
+                  await github.rest.issues.addLabels({
+                    owner, repo, issue_number: pr.number, labels: [label],
+                  });
+                }
                 await github.rest.issues.createComment({
                   owner,
                   repo,

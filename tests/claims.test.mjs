@@ -21,7 +21,7 @@ const warning = {
 
 async function scan({ comments = [warning], assignees = ["alex"], other = false,
                       labelled = true, cleanup = true, remove = true, deleted = false,
-                      incomplete = false } = {}) {
+                      incomplete = false, references = true, events = [] } = {}) {
   const calls = [];
   const pr = {
     number: 683, createdAt: "2026-12-10", authorAssociation: "CONTRIBUTOR",
@@ -36,7 +36,8 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
       }],
     },
   };
-  const issues = { listComments() {} };
+  if (!references) pr.closingIssuesReferences.nodes = [];
+  const issues = { listComments() {}, listEvents() {} };
   for (const op of ["deleteComment", "updateComment", "createComment", "removeLabel", "addLabels"]) {
     issues[op] = async args => {
       calls.push([op, args]);
@@ -44,7 +45,7 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
     };
   }
   await check({
-    rest: { issues }, paginate: async () => comments,
+    rest: { issues }, paginate: async method => method === issues.listEvents ? events : comments,
     graphql: async () => ({ repository: { pullRequests: { nodes: [pr], pageInfo: {} } } }),
   }, { repo }, { info() {} }, { env: {
     CONFLICT_LABEL: "claim conflict", SKIP_OPENED_BEFORE: "2026-11-09",
@@ -109,4 +110,26 @@ test("only an assignment confirmed by GitHub signals cleanup", async () => {
     { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3", BLOCKING_LABELS: "" } });
     assert.equal(outputs.claimed, accepted ? "true" : undefined);
   }
+});
+
+test("unlabelled legacy notices also clear after removing the closing reference", async () => {
+  const comments = [{ ...warning, body: "<!-- pr-claim-check -->\n@alex Thanks, everything this check raised earlier is resolved." }];
+  const calls = await scan({ comments, labelled: false, references: false });
+  assert.deepEqual(calls, [["deleteComment", { ...repo, comment_id: 12 }]]);
+});
+
+test("a partial page still reports known conflicts and never erases earlier findings", async () => {
+  const options = { incomplete: true, assignees: [], labelled: false, cleanup: false };
+  const calls = await scan({ ...options, comments: [] });
+  assert.deepEqual(calls.map(([op]) => op), ["addLabels", "createComment"]);
+  assert.deepEqual(await scan({ ...options, other: true }), []);
+});
+
+test("a returning conflict respects manual removal of the label", async () => {
+  const options = { assignees: [], labelled: false, comments: [], cleanup: false };
+  const event = { event: "unlabeled", label: { name: "claim conflict" }, actor: { login: "sam" } };
+  const manual = await scan({ ...options, events: [event] });
+  assert.deepEqual(manual.map(([op]) => op), ["createComment"]);
+  const automatic = await scan({ ...options, events: [{ ...event, actor: warning.user }] });
+  assert.deepEqual(automatic.map(([op]) => op), ["addLabels", "createComment"]);
 });
