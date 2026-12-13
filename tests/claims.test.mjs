@@ -107,7 +107,8 @@ test("a cleanup scan never opens new warnings and scheduled scans still do", asy
   assert.equal((await scan({ cleanup: false, remove: false }))[1][0], "updateComment");
 });
 
-async function take({ outputs = {}, warnings = [], ...overrides } = {}) {
+async function take({ outputs = {}, warnings = [], unlimited = false,
+                      paginate = async () => [], ...overrides } = {}) {
   const issues = {
     get: async () => ({ data: { state: "open", assignees: [], labels: [{ name: "help wanted" }] } }),
     addAssignees: async () => ({ data: { assignees: [{ login: "alex" }] } }),
@@ -115,16 +116,40 @@ async function take({ outputs = {}, warnings = [], ...overrides } = {}) {
     ...overrides,
   };
   await claim({
-    rest: { issues }, paginate: async () => [],
+    rest: { issues }, paginate,
     graphql: async () => ({ repository: { issue: {
       closedByPullRequestsReferences: { nodes: [{ number: 683, author: { login: "alex" } }] },
       timelineItems: { nodes: [] },
     } } }),
   }, { repo, issue: { number: 681 }, payload: { comment: { body: "/take", user: { login: "alex" } } } },
   { setOutput: (key, value) => { outputs[key] = value; }, warning: message => warnings.push(message) },
-  { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3", BLOCKING_LABELS: "" } });
+  { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3",
+    UNLIMITED_CLAIMS: String(unlimited), BLOCKING_LABELS: "" } });
   return outputs;
 }
+
+test("the default cap rejects a fourth issue and ignores pull requests", async () => {
+  const held = [{ number: 1 }, { number: 2 }, { number: 3 }];
+  const options = { paginate: async () => [...held, { number: 4, pull_request: {} }] };
+  const replies = [];
+  assert.deepEqual(await take({
+    ...options,
+    createComment: ({ body }) => replies.push(body),
+  }), {});
+  assert.match(replies[0], /already hold 3 open issues/);
+  held.pop();
+  assert.deepEqual(await take(options), { claimed: "true" });
+});
+
+test("unlimited claims skip the count but still require an available issue", async () => {
+  const options = { unlimited: true, paginate: async () => assert.fail("unexpected issue count") };
+  assert.deepEqual(await take(options), { claimed: "true" });
+  assert.deepEqual(await take({
+    ...options,
+    get: async () => ({ data: { state: "open", assignees: [{ login: "sam" }], labels: [{ name: "help wanted" }] } }),
+    addAssignees: async () => assert.fail("issue already assigned"),
+  }), {});
+});
 
 test("only an assignment confirmed by GitHub signals cleanup", async () => {
   assert.deepEqual(await take(), { claimed: "true" });

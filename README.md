@@ -8,10 +8,11 @@ The flow exists so contributors don't spend time on pull requests that collide w
 
 ### `claim-issue.yml`
 
-Called from an `issue_comment` workflow. A comment with a line that reads `/take` (outside quotes and code) assigns the commenter if the issue has one of the claim labels, nobody holds it, no open pull request by someone else in the repository closes or mentions it, and the commenter holds fewer than `max-open-claims` open issues there. Otherwise it replies with the reason. If two claims race, the earlier assignment wins and the later claimer gets a reply. A request in plain words ("can I take this", "can I work on this", "assign me", and the other phrases listed in the workflow) gets one answer per person and issue saying whether `/take` would work; it never assigns anyone. Maintainers (`OWNER`, `MEMBER`, `COLLABORATOR`) have no cap. Comments on pull requests and comments from bots are ignored.
+Called from an `issue_comment` workflow. A comment with a line that reads `/take` (outside quotes and code) assigns the commenter if the issue has one of the claim labels, nobody holds it, no open pull request by someone else in the repository closes or mentions it, and the commenter is below the configured limit, if any. Otherwise it replies with the reason. If two claims race, the earlier assignment wins and the later claimer gets a reply. A request in plain words ("can I take this", "can I work on this", "assign me", and the other phrases listed in the workflow) gets one answer per person and issue saying whether `/take` would work; it never assigns anyone. Maintainers (`OWNER`, `MEMBER`, `COLLABORATOR`) have no cap. Comments on pull requests and comments from bots are ignored.
 
 | Input             | Type   | Default                        | Meaning                                               |
 | ----------------- | ------ | ------------------------------ | ----------------------------------------------------- |
+| `unlimited-claims` | boolean | `false` | Set to `true` to skip the count and ignore `max-open-claims`. All other claim checks still apply. |
 | `max-open-claims` | number | `3`                            | Open issues one contributor can hold at a time        |
 | `claim-labels`    | string | `help wanted,good first issue` | Comma-separated labels that open an issue for `/take` |
 | `blocking-labels` | string | (empty) | Comma-separated labels that prevent claims. Setting this input also checks for open blocking issues. |

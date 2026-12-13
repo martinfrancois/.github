@@ -18,6 +18,10 @@ on:
         description: Open issues one contributor can hold at a time. Maintainers have no cap.
         type: number
         default: 3
+      unlimited-claims:
+        description: Ignore max-open-claims and skip counting the contributor's open issues.
+        type: boolean
+        default: false
       claim-labels:
         description: Comma-separated labels that open an issue for `/take`.
         type: string
@@ -39,6 +43,7 @@ jobs:
       issues: write
       pull-requests: read
     env:
+      UNLIMITED_CLAIMS: ${{ inputs.unlimited-claims }}
       MAX_OPEN_CLAIMS: ${{ inputs.max-open-claims }}
       BLOCKING_LABELS: ${{ inputs.blocking-labels }}
       AVAILABLE_ISSUES_URL: ${{ inputs.available-issues-url }}
@@ -166,7 +171,7 @@ jobs:
               const maintainer = ["OWNER", "MEMBER", "COLLABORATOR"].includes(
                 comment.author_association,
               );
-              if (!maintainer) {
+              if (!maintainer && process.env.UNLIMITED_CLAIMS !== "true") {
                 const max = Number(process.env.MAX_OPEN_CLAIMS);
                 const held = (
                   await github.paginate(github.rest.issues.listForRepo, {
