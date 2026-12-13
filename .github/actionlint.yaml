@@ -1,0 +1,7 @@
+paths:
+  .github/workflows/claim-issue.yml:
+    # actionlint 1.7.12 predates GitHub's queue field. claims.test.mjs checks
+    # its exact key, value and location until the linter understands it.
+    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

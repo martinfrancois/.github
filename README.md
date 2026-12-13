@@ -12,11 +12,13 @@ Called from an `issue_comment` workflow. A comment with a line that reads `/take
 
 | Input             | Type   | Default                        | Meaning                                               |
 | ----------------- | ------ | ------------------------------ | ----------------------------------------------------- |
-| `unlimited-claims` | boolean | `false` | Set to `true` to skip the count and ignore `max-open-claims`. All other claim checks still apply. |
+| `exclude-open-prs` | boolean | `false` | Count only issues without a matching open pull request by the contributor. |
 | `max-open-claims` | number | `3`                            | Open issues one contributor can hold at a time        |
 | `claim-labels`    | string | `help wanted,good first issue` | Comma-separated labels that open an issue for `/take` |
 | `blocking-labels` | string | (empty) | Comma-separated labels that prevent claims. Setting this input also checks for open blocking issues. |
 | `available-issues-url` | string | (empty) | Link in replies that direct a contributor to another issue |
+
+With `exclude-open-prs: true`, six assigned issues with matching open pull requests leave three more slots at the default limit. A contributor at the limit can still claim an issue their open pull request covers. The workflow checks the contributor's open pull requests in this repository, including drafts. A closing link or an issue reference in the title, description or a commit message counts. Use `#123`, `owner/repo#123` or the full GitHub issue URL. A closed pull request stops counting as coverage. Availability checks still apply.
 
 Job permissions to grant: `issues: write`, `pull-requests: read`.
 
