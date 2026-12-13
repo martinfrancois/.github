@@ -18,6 +18,10 @@ on:
         description: Open issues one contributor can hold at a time. Maintainers have no cap.
         type: number
         default: 3
+      exclude-open-prs:
+        description: Only count issues without an open pull request from the contributor.
+        type: boolean
+        default: false
       claim-labels:
         description: Comma-separated labels that open an issue for `/take`.
         type: string
@@ -33,12 +37,17 @@ jobs:
   claim:
     # Comments on pull requests and comments from bots are ignored.
     if: ${{ !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' }}
+    # Two simultaneous claims by one contributor must not both take the last slot.
+    concurrency:
+      group: claim-issue-${{ inputs.exclude-open-prs && contains(github.event.comment.body, '/take') && github.event.comment.user.login || github.run_id }}
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
       pull-requests: read
     env:
+      EXCLUDE_OPEN_PRS: ${{ inputs.exclude-open-prs }}
       MAX_OPEN_CLAIMS: ${{ inputs.max-open-claims }}
       BLOCKING_LABELS: ${{ inputs.blocking-labels }}
       AVAILABLE_ISSUES_URL: ${{ inputs.available-issues-url }}
@@ -57,14 +66,17 @@ jobs:
 
             // Quotes and fenced code don't count, so quoting a comment or
             // showing the command doesn't claim anything.
-            const own = [];
-            let fence = null;
-            for (const line of comment.body.split(/\r?\n/)) {
-              const marker = line.match(/^ {0,3}(```|~~~)/)?.[1];
-              if (marker && (fence === null || fence === marker)) fence = fence ? null : marker;
-              else if (fence === null && !line.trimStart().startsWith(">")) own.push(line);
-            }
-            const text = own.join("\n");
+            const prose = (body) => {
+              const own = [];
+              let fence = null;
+              for (const line of body.split(/\r?\n/)) {
+                const marker = line.match(/^ {0,3}(```|~~~)/)?.[1];
+                if (marker && (fence === null || fence === marker)) fence = fence ? null : marker;
+                else if (fence === null && !line.trimStart().startsWith(">")) own.push(line);
+              }
+              return own.join("\n");
+            };
+            const text = prose(comment.body);
             // Only a line that is exactly `/take` claims the issue (four
             // spaces of indentation would make it a code block).
             const isTake = /^ {0,3}\/take\s*$/im.test(text);
@@ -87,6 +99,82 @@ jobs:
             const pickAnother = available
               ? `Please [choose an issue open to contributors](${available}).`
               : `Please pick another one from the ${labelList} list.`;
+
+            // Inspect current PR metadata only. Timeline comments and stale edits
+            // are not evidence that the assignee has opened a PR for the issue.
+            const coveredIssues = async () => {
+              const covered = new Set();
+              const here = `${owner}/${repo}`.toLowerCase();
+              const references = (text) => {
+                // A Markdown link's destination determines which repository it names.
+                const visible = prose(text.replace(/<!--[\s\S]*?-->/g, " "))
+                  .replace(/`[^`\n]*`/g, " ")
+                  .replace(/\[[^\]\n]*\]\(([^)\n]*)\)/g, " $1 ");
+                const ref = /(?:^|[\s([{,:;*_<~])(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+))?#)(\d+)(?![a-z0-9])/gi;
+                for (const [, url, slug, id] of visible.matchAll(ref)) {
+                  if ((url || slug || here).toLowerCase() === here) covered.add(Number(id));
+                }
+              };
+
+              const fields = {
+                closingIssuesReferences: "number repository { nameWithOwner }",
+                commits: "commit { message }",
+              };
+              const readPages = async (pr, field, visit) => {
+                let page = pr[field];
+                for (;;) {
+                  page.nodes.forEach(visit);
+                  if (!page.pageInfo.hasNextPage) return;
+                  const { node } = await github.graphql(
+                    `query($id: ID!, $after: String!) {
+                      node(id: $id) { ... on PullRequest {
+                        ${field}(first: 100, after: $after) {
+                          nodes { ${fields[field]} } pageInfo { hasNextPage endCursor }
+                        }
+                      } }
+                    }`,
+                    { id: pr.id, after: page.pageInfo.endCursor },
+                  );
+                  page = node[field];
+                }
+              };
+
+              let after = null;
+              do {
+                const { repository } = await github.graphql(
+                  `query($owner: String!, $repo: String!, $after: String) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequests(states: OPEN, first: 20, after: $after) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          id author { login } title body
+                          closingIssuesReferences(first: 20) {
+                            nodes { ${fields.closingIssuesReferences} } pageInfo { hasNextPage endCursor }
+                          }
+                          commits(first: 20) {
+                            nodes { ${fields.commits} } pageInfo { hasNextPage endCursor }
+                          }
+                        }
+                      }
+                    }
+                  }`,
+                  { owner, repo, after },
+                );
+                const { nodes, pageInfo } = repository.pullRequests;
+                for (const pr of nodes) {
+                  if (pr.author?.login.toLowerCase() !== login.toLowerCase()) continue;
+                  references(pr.title);
+                  references(pr.body);
+                  await readPages(pr, "closingIssuesReferences", (issue) => {
+                    if (issue.repository.nameWithOwner.toLowerCase() === here) covered.add(issue.number);
+                  });
+                  await readPages(pr, "commits", ({ commit }) => references(commit.message));
+                  if (covered.has(number)) return covered;
+                }
+                after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+              } while (after);
+              return covered;
+            };
 
             // Returns why `/take` can't assign the commenter, or nothing when
             // it can.
@@ -178,6 +266,14 @@ jobs:
                   })
                 ).filter((i) => !i.pull_request);
                 if (held.length >= max) {
+                  if (process.env.EXCLUDE_OPEN_PRS === "true") {
+                    const covered = await coveredIssues();
+                    if (covered.has(number)) return;
+                    const pending = held.filter((i) => !covered.has(i.number));
+                    if (pending.length < max) return;
+                    const list = pending.map((i) => `#${i.number}`).join(", ");
+                    return `You already hold ${pending.length} issues without your own open pull request (${list}). The limit is ${max}. Issues covered by your open pull requests here don't count. Finish or release one, or reference the issue in your pull request title, description or commit message and retry /take.`;
+                  }
                   const list = held.map((i) => `#${i.number}`).join(", ");
                   return `You already hold ${held.length} open issues here (${list}), and the limit is ${max}. Please finish or release one of them first, so others get a chance too.`;
                 }

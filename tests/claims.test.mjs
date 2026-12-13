@@ -107,24 +107,119 @@ test("a cleanup scan never opens new warnings and scheduled scans still do", asy
   assert.equal((await scan({ cleanup: false, remove: false }))[1][0], "updateComment");
 });
 
-async function take({ outputs = {}, warnings = [], ...overrides } = {}) {
+async function take({ outputs = {}, warnings = [], exclude = false, held = [], pulls = [],
+                      comment = "/take", ...overrides } = {}) {
   const issues = {
     get: async () => ({ data: { state: "open", assignees: [], labels: [{ name: "help wanted" }] } }),
     addAssignees: async () => ({ data: { assignees: [{ login: "alex" }] } }),
+    listComments() {},
     createComment() {},
     ...overrides,
   };
   await claim({
-    rest: { issues }, paginate: async () => [],
-    graphql: async () => ({ repository: { issue: {
-      closedByPullRequestsReferences: { nodes: [{ number: 683, author: { login: "alex" } }] },
-      timelineItems: { nodes: [] },
-    } } }),
-  }, { repo, issue: { number: 681 }, payload: { comment: { body: "/take", user: { login: "alex" } } } },
+    rest: { issues },
+    paginate: async method => method === issues.listComments ? [] : held,
+    graphql: async (query, variables) => {
+      if (query.includes("node(id:")) {
+        return { node: pulls.find(pr => pr.id === variables.id).next };
+      }
+      if (query.includes("pullRequests(")) {
+        assert.match(query, /states: OPEN/);
+        const start = Number(variables.after ?? 0);
+        const nodes = pulls.slice(start, start + 3);
+        return { repository: { pullRequests: {
+          nodes, pageInfo: { hasNextPage: start + 3 < pulls.length, endCursor: String(start + 3) },
+        } } };
+      }
+      return { repository: { issue: {
+        closedByPullRequestsReferences: { nodes: [] },
+        timelineItems: { nodes: [] },
+      } } };
+    },
+  }, { repo, issue: { number: 681 }, payload: { comment: { body: comment, user: { login: "alex" } } } },
   { setOutput: (key, value) => { outputs[key] = value; }, warning: message => warnings.push(message) },
-  { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3", BLOCKING_LABELS: "" } });
+  { env: { CLAIM_LABELS: "help wanted", MAX_OPEN_CLAIMS: "3",
+    EXCLUDE_OPEN_PRS: String(exclude), BLOCKING_LABELS: "" } });
   return outputs;
 }
+
+test("the default cap rejects a fourth issue and ignores pull requests", async () => {
+  const held = [{ number: 1 }, { number: 2 }, { number: 3 }];
+  const options = { held: [...held, { number: 4, pull_request: {} }] };
+  const replies = [];
+  assert.deepEqual(await take({
+    ...options,
+    createComment: ({ body }) => replies.push(body),
+  }), {});
+  assert.match(replies[0], /already hold 3 open issues/);
+  options.held.shift();
+  assert.deepEqual(await take(options), { claimed: "true" });
+});
+
+function openPR({ title = "", body = "", messages = [], closes = [], author = "alex" } = {}) {
+  const page = nodes => ({ nodes, pageInfo: { hasNextPage: false } });
+  return {
+    author: { login: author }, title, body,
+    closingIssuesReferences: page(closes.map(number => ({ number, repository: { nameWithOwner: "team/project" } }))),
+    commits: page(messages.map(message => ({ commit: { message } }))),
+  };
+}
+
+test("concurrent claims by one contributor wait for each other without dropping pending claims", () => {
+  const yaml = readFileSync(new URL("../.github/workflows/claim-issue.yml", import.meta.url), "utf8");
+  const block = yaml.match(/^    concurrency:\n(?:      .+\n)+/m)?.[0];
+  assert.match(block, /group: .*inputs\.exclude-open-prs.*github\.event\.comment\.user\.login/);
+  assert.match(block, /\n      queue: max\n$/);
+  assert.doesNotMatch(block, /cancel-in-progress/);
+  assert.equal(yaml.match(/^ +queue:/gm)?.length, 1);
+});
+
+test("six covered issues leave three slots, and a matching PR bypasses a full quota", async () => {
+  const held = Array.from({ length: 8 }, (_, i) => ({ number: i + 1 }));
+  const pulls = [
+    openPR({ title: "Fix **#1**" }), openPR({ body: "Part of #2" }),
+    openPR({ messages: ["fix: handle edge case (#3)"] }), openPR({ closes: [4] }),
+    openPR({ body: "See <https://github.com/team/project/issues/5>" }),
+    openPR({ title: "Fix Team/Project#6" }),
+  ];
+  const replies = [];
+  const options = { exclude: true, held, pulls, createComment: ({ body }) => replies.push(body) };
+  assert.deepEqual(await take(options), { claimed: "true" });
+  held.push({ number: 9 });
+  assert.deepEqual(await take(options), {});
+  assert.match(replies.at(-1), /#7, #8, #9/);
+  assert.match(replies.at(-1), /open pull request/);
+  pulls.push(openPR({ messages: ["Part of #681"] }));
+  assert.deepEqual(await take(options), { claimed: "true" });
+  assert.deepEqual(await take({ ...options, exclude: false }), {});
+});
+
+test("an issue referenced beyond the first page of commits still qualifies", async () => {
+  const pr = openPR();
+  pr.id = "pr-1";
+  pr.commits.pageInfo = { hasNextPage: true, endCursor: "next" };
+  pr.next = openPR({ messages: ["Fixes #681"] });
+  const held = [{ number: 1 }, { number: 2 }, { number: 3 }];
+  assert.deepEqual(await take({ held, exclude: true, pulls: [pr] }), { claimed: "true" });
+});
+
+test("other authors, foreign issues and lookalike numbers leave the quota full", async () => {
+  const replies = [];
+  const options = {
+    exclude: true, held: [{ number: 1 }, { number: 2 }, { number: 3 }],
+    pulls: [
+      openPR({ author: "sam", title: "Fix #1" }),
+      openPR({ body: "[#1](https://github.com/other/project/issues/1)\n~~~\n#2\n~~~" }),
+      openPR({ body: "other/project#1 #20 https://github.com/other/project/issues/3" }),
+      openPR({ body: "<!-- Example #1 -->\n> Fix #2\n`#3`" }),
+    ],
+    createComment: ({ body }) => replies.push(body),
+  };
+  assert.deepEqual(await take(options), {});
+  await take({ ...options, comment: "can I take this" });
+  assert.equal(replies.length, 2);
+  for (const reply of replies) assert.match(reply, /#1, #2, #3/);
+});
 
 test("only an assignment confirmed by GitHub signals cleanup", async () => {
   assert.deepEqual(await take(), { claimed: "true" });
