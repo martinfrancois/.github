@@ -1,6 +1,6 @@
 # Shared workflows
 
-Reusable GitHub Actions workflows for martinfrancois's open source repositories. They run the issue claim flow: contributors claim an issue with `/take`, quiet claims are released, and pull requests that collide with someone else's claim are flagged. Each repository keeps three short caller workflows; the logic lives here, so a fix lands everywhere with one release.
+Reusable GitHub Actions workflows for martinfrancois's open source repositories. They run the issue claim flow: contributors claim an issue with `/take` and give it up with `/untake`, quiet claims are released, and pull requests that collide with someone else's claim are flagged. Each repository keeps three short caller workflows; the logic lives here, so a fix lands everywhere with one release.
 
 The flow exists so contributors don't spend time on pull requests that collide with someone else's work. Each repository's CONTRIBUTING.md explains it to contributors.
 
@@ -9,6 +9,8 @@ The flow exists so contributors don't spend time on pull requests that collide w
 ### `claim-issue.yml`
 
 Called from an `issue_comment` workflow. A comment with a line that reads `/take` (outside quotes and code) assigns the commenter if the issue has one of the claim labels, nobody holds it, no open pull request by someone else in the repository closes or mentions it, and the commenter is below the configured limit, if any. Otherwise it replies with the reason. If two claims race, the earlier assignment wins and the later claimer gets a reply. A request in plain words ("can I take this", "can I work on this", "assign me", and the other phrases listed in the workflow) gets one answer per person and issue saying whether `/take` would work; it never assigns anyone. Maintainers (`OWNER`, `MEMBER`, `COLLABORATOR`) have no cap. Comments on pull requests and comments from bots are ignored.
+
+A line that reads `/untake` unassigns the commenter, and nobody else. If the commenter still has an open pull request that closes or mentions the issue, the reply asks them to close it unless they plan to finish it, because it keeps others from claiming the issue. An assignee who gives up in plain words ("I'm no longer working on this", "unassign me", and the other phrases listed in the workflow) gets one answer per issue that points to `/untake`; plain words never unassign anyone.
 
 | Input             | Type   | Default                        | Meaning                                               |
 | ----------------- | ------ | ------------------------------ | ----------------------------------------------------- |

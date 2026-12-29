@@ -108,7 +108,7 @@ test("a cleanup scan never opens new warnings and scheduled scans still do", asy
 });
 
 async function take({ outputs = {}, warnings = [], exclude = false, held = [], pulls = [],
-                      comment = "/take", ...overrides } = {}) {
+                      comment = "/take", comments = [], linked = [], ...overrides } = {}) {
   const issues = {
     get: async () => ({ data: { state: "open", assignees: [], labels: [{ name: "help wanted" }] } }),
     addAssignees: async () => ({ data: { assignees: [{ login: "alex" }] } }),
@@ -118,7 +118,7 @@ async function take({ outputs = {}, warnings = [], exclude = false, held = [], p
   };
   await claim({
     rest: { issues },
-    paginate: async method => method === issues.listComments ? [] : held,
+    paginate: async method => method === issues.listComments ? comments : held,
     graphql: async (query, variables) => {
       if (query.includes("node(id:")) {
         return { node: pulls.find(pr => pr.id === variables.id).next };
@@ -132,7 +132,7 @@ async function take({ outputs = {}, warnings = [], exclude = false, held = [], p
         } } };
       }
       return { repository: { issue: {
-        closedByPullRequestsReferences: { nodes: [] },
+        closedByPullRequestsReferences: { nodes: linked },
         timelineItems: { nodes: [] },
       } } };
     },
@@ -219,6 +219,52 @@ test("other authors, foreign issues and lookalike numbers leave the quota full",
   await take({ ...options, comment: "can I take this" });
   assert.equal(replies.length, 2);
   for (const reply of replies) assert.match(reply, /#1, #2, #3/);
+});
+
+async function untake({ comment = "/untake", assignees = ["alex", "sam"], state = "open", ...options } = {}) {
+  const calls = [];
+  const outputs = await take({
+    comment,
+    get: async () => ({ data: { state, assignees: assignees.map(login => ({ login })), labels: [] } }),
+    addAssignees: async () => assert.fail("must not assign anyone"),
+    removeAssignees: async args => { calls.push(["remove", args.assignees]); },
+    createComment: async ({ body }) => { calls.push(["reply", body]); },
+    ...options,
+  });
+  assert.deepEqual(outputs, {});
+  return calls;
+}
+
+test("/untake removes only the commenter and names their open pull request", async () => {
+  const calls = await untake();
+  assert.deepEqual(calls.map(([op]) => op), ["remove", "reply"]);
+  assert.deepEqual(calls[0][1], ["alex"]);
+  const linked = [{ number: 5, author: { login: "alex" } }, { number: 6, author: { login: "sam" } }];
+  const [, [, body]] = await untake({ linked });
+  assert.match(body, /#5/);
+  assert.doesNotMatch(body, /#6/);
+});
+
+test("/untake changes nothing for someone else, on a closed issue or inside a quote", async () => {
+  for (const options of [{ assignees: ["sam"] }, { state: "closed" }]) {
+    assert.deepEqual((await untake(options)).map(([op]) => op), ["reply"]);
+  }
+  for (const comment of ["> /untake", "```\n/untake\n```", "use /untake here"]) {
+    assert.deepEqual(await untake({ comment }), []);
+  }
+});
+
+test("giving up in plain words points the assignee to /untake once", async () => {
+  const comment = "Sorry, I’m no longer working on this.";
+  const calls = await untake({ comment });
+  assert.deepEqual(calls.map(([op]) => op), ["reply"]);
+  assert.match(calls[0][1], /`\/untake`/);
+  assert.deepEqual(await untake({ comment, comments: [{ user: { type: "Bot" }, body: calls[0][1] }] }), []);
+  assert.deepEqual(await untake({ comment, assignees: ["sam"] }), []);
+  for (const staying of ["Please don't unassign me, I'm working on this.", "I haven’t stopped working on it.", "I'm not giving up on this."]) {
+    assert.deepEqual(await untake({ comment: staying }), []);
+  }
+  assert.equal((await untake({ comment: "Please unassign me." })).length, 1);
 });
 
 test("only an assignment confirmed by GitHub signals cleanup", async () => {

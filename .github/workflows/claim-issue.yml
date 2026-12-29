@@ -1,12 +1,13 @@
 name: Claim issue
-# Reusable workflow behind `/take` in martinfrancois's OSS repositories. A
+# Reusable workflow behind `/take` and `/untake` in martinfrancois's OSS repositories. A
 # repository calls it from a workflow triggered by `issue_comment` (types:
 # created); the event payload is the caller's.
 #
 # A contributor comments `/take` on an issue to have it assigned to them. The
 # answer comes at once, so a claim never waits for a maintainer and two people
 # don't start on the same issue. A contributor who asks in plain words instead
-# gets one answer that says whether `/take` would work.
+# gets one answer that says whether `/take` would work. The assignee comments
+# `/untake` to give the issue up.
 on:
   workflow_call:
     outputs:
@@ -37,9 +38,10 @@ jobs:
   claim:
     # Comments on pull requests and comments from bots are ignored.
     if: ${{ !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' }}
-    # Two simultaneous claims by one contributor must not both take the last slot.
+    # Two simultaneous claims by one contributor must not both take the last slot,
+    # and a claim right after `/untake` must see the freed one.
     concurrency:
-      group: claim-issue-${{ inputs.exclude-open-prs && contains(github.event.comment.body, '/take') && github.event.comment.user.login || github.run_id }}
+      group: claim-issue-${{ inputs.exclude-open-prs && (contains(github.event.comment.body, '/take') || contains(github.event.comment.body, '/untake')) && github.event.comment.user.login || github.run_id }}
       queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -80,6 +82,8 @@ jobs:
             // Only a line that is exactly `/take` claims the issue (four
             // spaces of indentation would make it a code block).
             const isTake = /^ {0,3}\/take\s*$/im.test(text);
+            // `/untake` works the same way and gives the commenter's claim up.
+            const isUntake = !isTake && /^ {0,3}\/untake\s*$/im.test(text);
             // Requests in plain words. They never assign anyone; they get one
             // answer per person and issue that points to `/take`.
             const asks = [
@@ -90,8 +94,19 @@ jobs:
               /\bhappy to take (this|it)\b/,
             ];
             const lower = text.toLowerCase().replaceAll("’", "'");
-            const isAsk = !isTake && asks.some((ask) => ask.test(lower));
-            if (!isTake && !isAsk) return;
+            const isAsk = !isTake && !isUntake && asks.some((ask) => ask.test(lower));
+            // An assignee who gives up in plain words. This never unassigns
+            // anyone; it gets one answer that points to `/untake`. "Don't unassign
+            // me" and the like mean the opposite.
+            const quits = [
+              /(?<!(?:not|never|n't) )\b(no longer|not|stopped|stopping) (work|working) on (this|it)\b/,
+              /\b(can't|cannot|can not|won't) (work on|continue|finish) (this|it)\b/,
+              /(?<!(?:not|never|n't) )\b(give|giving) up on (this|it)\b/,
+              /(?<!(?:not|never|n't) )\bunassign (me|myself)\b/,
+              /\b(someone|somebody|anyone) else (can|could|may) (take|have|pick up) (this|it)\b/,
+            ];
+            const isQuit = !isTake && !isUntake && !isAsk && quits.some((quit) => quit.test(lower));
+            if (!isTake && !isUntake && !isAsk && !isQuit) return;
 
             const claimLabels = process.env.CLAIM_LABELS.split(",").map((l) => l.trim());
             const labelList = claimLabels.map((l) => `\`${l}\``).join(" or ");
@@ -176,6 +191,50 @@ jobs:
               return covered;
             };
 
+            // Open pull requests in this repository that close or mention the
+            // issue, and whether an open issue blocks it.
+            const claimState = async (checkDependencies) => {
+              const { repository } = await github.graphql(
+                `query($owner: String!, $repo: String!, $number: Int!, $checkDependencies: Boolean!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      issueDependenciesSummary @include(if: $checkDependencies) { blockedBy }
+                      closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
+                        nodes { number author { login } }
+                      }
+                      timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 100) {
+                        nodes {
+                          ... on CrossReferencedEvent {
+                            source {
+                              ... on PullRequest {
+                                number
+                                state
+                                author { login }
+                                repository { nameWithOwner }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }`,
+                { owner, repo, number, checkDependencies },
+              );
+              const linked = repository.issue.closedByPullRequestsReferences.nodes;
+              const mentioned = repository.issue.timelineItems.nodes
+                .map((n) => n.source)
+                .filter(
+                  (pr) =>
+                    pr?.state === "OPEN" && pr.repository.nameWithOwner === `${owner}/${repo}`,
+                );
+              return {
+                blocked: repository.issue.issueDependenciesSummary?.blockedBy > 0,
+                pulls: [...linked, ...mentioned],
+              };
+            };
+            const numbers = (pulls) => [...new Set(pulls.map((pr) => `#${pr.number}`))];
+
             // Returns why `/take` can't assign the commenter, or nothing when
             // it can.
             const refusal = async () => {
@@ -203,50 +262,9 @@ jobs:
               if (blockingLabels.some((label) => labels.includes(label))) {
                 return `This issue is waiting and cannot be claimed yet. ${pickAnother}`;
               }
-              const { repository } = await github.graphql(
-                `query($owner: String!, $repo: String!, $number: Int!, $checkDependencies: Boolean!) {
-                  repository(owner: $owner, name: $repo) {
-                    issue(number: $number) {
-                      issueDependenciesSummary @include(if: $checkDependencies) { blockedBy }
-                      closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
-                        nodes { number author { login } }
-                      }
-                      timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 100) {
-                        nodes {
-                          ... on CrossReferencedEvent {
-                            source {
-                              ... on PullRequest {
-                                number
-                                state
-                                author { login }
-                                repository { nameWithOwner }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }`,
-                { owner, repo, number, checkDependencies: blockingLabels.length > 0 },
-              );
-              if (repository.issue.issueDependenciesSummary?.blockedBy > 0) {
-                return `An open issue blocks this one. ${pickAnother}`;
-              }
-              const linked = repository.issue.closedByPullRequestsReferences.nodes;
-              const mentioned = repository.issue.timelineItems.nodes
-                .map((n) => n.source)
-                .filter(
-                  (pr) =>
-                    pr?.state === "OPEN" && pr.repository.nameWithOwner === `${owner}/${repo}`,
-                );
-              const others = [
-                ...new Set(
-                  [...linked, ...mentioned]
-                    .filter((pr) => pr.author?.login !== login)
-                    .map((pr) => `#${pr.number}`),
-                ),
-              ];
+              const { blocked, pulls } = await claimState(blockingLabels.length > 0);
+              if (blocked) return `An open issue blocks this one. ${pickAnother}`;
+              const others = numbers(pulls.filter((pr) => pr.author?.login !== login));
               if (others.length > 0) {
                 return `There's already an open pull request for this issue: ${others.join(", ")}. ${pickAnother}`;
               }
@@ -272,10 +290,10 @@ jobs:
                     const pending = held.filter((i) => !covered.has(i.number));
                     if (pending.length < max) return;
                     const list = pending.map((i) => `#${i.number}`).join(", ");
-                    return `You already hold ${pending.length} issues without your own open pull request (${list}). The limit is ${max}. Issues covered by your open pull requests here don't count. Finish or release one, or reference the issue in your pull request title, description or commit message and retry /take.`;
+                    return `You already hold ${pending.length} issues without your own open pull request (${list}). The limit is ${max}. Issues covered by your open pull requests here don't count. Finish one, give one up by commenting \`/untake\` on it, or reference the issue in your pull request title, description or commit message and retry \`/take\`.`;
                   }
                   const list = held.map((i) => `#${i.number}`).join(", ");
-                  return `You already hold ${held.length} open issues here (${list}), and the limit is ${max}. Please finish or release one of them first, so others get a chance too.`;
+                  return `You already hold ${held.length} open issues here (${list}), and the limit is ${max}. Please finish one of them first or give one up by commenting \`/untake\` on it, so others get a chance too.`;
                 }
               }
             };
@@ -288,8 +306,9 @@ jobs:
                 body: `${marker}@${login} ${text}`,
               });
 
-            if (isAsk) {
-              const marker = `<!-- claim-hint:${login} -->\n`;
+            // Answers plain words once per person and issue.
+            const hint = async (kind, answer) => {
+              const marker = `<!-- ${kind}:${login} -->\n`;
               const comments = await github.paginate(github.rest.issues.listComments, {
                 owner,
                 repo,
@@ -299,13 +318,49 @@ jobs:
               const answered = comments.some(
                 (c) => c.user?.type === "Bot" && c.body?.startsWith(marker),
               );
-              if (answered) return;
-              const reason = await refusal();
-              return reply(
-                reason ??
+              if (!answered) await reply(await answer(), marker);
+            };
+
+            if (isAsk) {
+              return hint(
+                "claim-hint",
+                async () =>
+                  (await refusal()) ??
                   'To claim this issue, comment `/take` on a line of its own and the bot assigns it to you right away. See "Solve an issue" in CONTRIBUTING.md.',
-                marker,
               );
+            }
+
+            if (isUntake || isQuit) {
+              const { data: issue } = await github.rest.issues.get({
+                owner,
+                repo,
+                issue_number: number,
+              });
+              const holds = issue.assignees.some((a) => a.login === login);
+              if (isQuit) {
+                if (issue.state !== "open" || !holds) return;
+                return hint(
+                  "untake-hint",
+                  () =>
+                    "This issue is still assigned to you. To give it up so someone else can take it, comment `/untake` on a line of its own.",
+                );
+              }
+              if (issue.state !== "open") return reply("This issue is closed, so there's nothing to give up.");
+              if (!holds) return reply("This issue isn't assigned to you, so there's nothing to give up.");
+              await github.rest.issues.removeAssignees({
+                owner,
+                repo,
+                issue_number: number,
+                assignees: [login],
+              });
+              // An open pull request still keeps others from claiming the issue.
+              const { pulls } = await claimState(false);
+              const own = numbers(pulls.filter((pr) => pr.author?.login === login));
+              const next =
+                own.length > 0
+                  ? `Nobody else can take it while your pull request is open (${own.join(", ")}), so please close it if you don't plan to finish it.`
+                  : "If you want to pick it up again, comment `/take`.";
+              return reply(`Thanks for letting us know. This issue is no longer assigned to you. ${next}`);
             }
 
             const reason = await refusal();
@@ -362,7 +417,7 @@ jobs:
             core.setOutput("claimed", "true");
             try {
               await reply(
-                `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, please say so here so someone else can take it.`,
+                `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, comment \`/untake\` on a line of its own so someone else can take it.`,
               );
             } catch {
               core.warning("GitHub assigned the issue, but the confirmation comment failed.");

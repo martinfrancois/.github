@@ -148,7 +148,7 @@ jobs:
                     issue_number: issue.number,
                     body: [
                       marker(login),
-                      `@${login} Are you still working on this? There's no pull request from you for it yet. Please reply here, or open a pull request with \`Fixes #${issue.number}\` in its description (a draft is fine). If neither happens within ${process.env.UNASSIGN_AFTER_DAYS} days, the issue goes back to the pool so someone else can take it.`,
+                      `@${login} Are you still working on this? There's no pull request from you for it yet. Please reply here, or open a pull request with \`Fixes #${issue.number}\` in its description (a draft is fine). If you've stopped working on it, comment \`/untake\` on a line of its own. If none of this happens within ${process.env.UNASSIGN_AFTER_DAYS} days, the issue goes back to the pool so someone else can take it.`,
                     ].join("\n"),
                   });
                 } else if (now - time(reminder) >= releaseAfter) {
