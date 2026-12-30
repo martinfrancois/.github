@@ -235,6 +235,62 @@ async function untake({ comment = "/untake", assignees = ["alex", "sam"], state 
   return calls;
 }
 
+test("/take and /untake accept trailing text and surrounding whitespace, while ignoring quotes, code and lookalikes", async () => {
+  for (const comment of [
+    "/take",
+    "   /take   ",
+    "    /take - on it   ",
+    "/take - I'll fix this with a test.",
+    "/take: working on it",
+    "/TAKE!\nDetails below",
+    "I found the bug.\n\n/take - opening a PR soon",
+    "I found the bug.\n\t/take now",
+    "> earlier quote\n\n/take I'll handle this",
+  ]) {
+    assert.deepEqual(await take({ comment }), { claimed: "true" }, `expected claim for: ${JSON.stringify(comment)}`);
+  }
+
+  for (const comment of [
+    "> /take - quoted",
+    "> earlier quote\n\n    /take example",
+    "> earlier quote\n    /take example",
+    "# Example\n    /take",
+    "---\n    /take",
+    "```\n/take - fenced\n```",
+    "````md\n```\n/take example\n```\n````",
+    "To claim an issue, write:\n\n    /take",
+    "To claim an issue, write:\n\n    line 1\n    /take",
+    "To claim an issue, write:\n\n\t/take",
+    "Please use /take here",
+    "/taken already?",
+    "/takeover",
+    "/take/path/to/file",
+  ]) {
+    assert.deepEqual(await take({ comment }), {}, `expected no claim for: ${JSON.stringify(comment)}`);
+  }
+
+  for (const comment of [
+    "  /untake  ",
+    "/untake - sorry, no time this week",
+    "No longer free.\n/untake: someone else can grab it",
+    "No longer free.\n\t/untake now",
+  ]) {
+    assert.deepEqual((await untake({ comment })).map(([op]) => op), ["remove", "reply"]);
+  }
+
+  for (const comment of [
+    "> earlier quote\n\n    /untake example",
+    "# Example\n    /untake",
+    "````md\n```\n/untake example\n```\n````",
+    "/untaken",
+    "/untake/path",
+    "To give up:\n\n    /untake",
+    "To give up:\n\n\t/untake",
+  ]) {
+    assert.deepEqual(await untake({ comment }), []);
+  }
+});
+
 test("/untake removes only the commenter and names their open pull request", async () => {
   const calls = await untake();
   assert.deepEqual(calls.map(([op]) => op), ["remove", "reply"]);

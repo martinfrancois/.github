@@ -72,18 +72,49 @@ jobs:
               const own = [];
               let fence = null;
               for (const line of body.split(/\r?\n/)) {
-                const marker = line.match(/^ {0,3}(```|~~~)/)?.[1];
-                if (marker && (fence === null || fence === marker)) fence = fence ? null : marker;
-                else if (fence === null && !line.trimStart().startsWith(">")) own.push(line);
+                if (fence === null) {
+                  const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+                  if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+                    fence = { char: open[1][0], len: open[1].length };
+                    own.push("");
+                    continue;
+                  }
+                } else {
+                  const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+                  if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+                    fence = null;
+                  }
+                  own.push("");
+                  continue;
+                }
+                if (line.trimStart().startsWith(">")) own.push("");
+                else own.push(line);
               }
               return own.join("\n");
             };
             const text = prose(comment.body);
-            // Only a line that is exactly `/take` claims the issue (four
-            // spaces of indentation would make it a code block).
-            const isTake = /^ {0,3}\/take\s*$/im.test(text);
+            // Any comment starting with `/take` (or a line starting with it,
+            // outside quotes and code blocks) claims the issue, regardless of
+            // trailing text or surrounding whitespace.
+            const isCommand = (name) => {
+              const cmd = new RegExp(`^\\/${name}(?![a-z0-9_/])`, "i");
+              if (cmd.test(comment.body.trimStart())) return true;
+              let inParagraph = false;
+              for (const line of text.split(/\r?\n/)) {
+                if (line.trim() === "") {
+                  inParagraph = false;
+                  continue;
+                }
+                const indentedCode = !inParagraph && /^(?: {4}| {0,3}\t)/.test(line);
+                if (!indentedCode && cmd.test(line.trimStart())) return true;
+                const leafBlock = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:-[ \t]*){3,}$|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$)/.test(line);
+                inParagraph = !indentedCode && !leafBlock;
+              }
+              return false;
+            };
+            const isTake = isCommand("take");
             // `/untake` works the same way and gives the commenter's claim up.
-            const isUntake = !isTake && /^ {0,3}\/untake\s*$/im.test(text);
+            const isUntake = !isTake && isCommand("untake");
             // Requests in plain words. They never assign anyone; they get one
             // answer per person and issue that points to `/take`.
             const asks = [
@@ -326,7 +357,7 @@ jobs:
                 "claim-hint",
                 async () =>
                   (await refusal()) ??
-                  'To claim this issue, comment `/take` on a line of its own and the bot assigns it to you right away. See "Solve an issue" in CONTRIBUTING.md.',
+                  'To claim this issue, comment `/take` and the bot assigns it to you right away. See "Solve an issue" in CONTRIBUTING.md.',
               );
             }
 
@@ -342,7 +373,7 @@ jobs:
                 return hint(
                   "untake-hint",
                   () =>
-                    "This issue is still assigned to you. To give it up so someone else can take it, comment `/untake` on a line of its own.",
+                    "This issue is still assigned to you. To give it up so someone else can take it, comment `/untake`.",
                 );
               }
               if (issue.state !== "open") return reply("This issue is closed, so there's nothing to give up.");
@@ -417,7 +448,7 @@ jobs:
             core.setOutput("claimed", "true");
             try {
               await reply(
-                `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, comment \`/untake\` on a line of its own so someone else can take it.`,
+                `Thanks, this issue is now yours. Open a pull request with \`Fixes #${number}\` in its description when you're ready. If there's no pull request after a while, you'll get a reminder here, and the issue goes back to the pool if you don't answer it. If you stop working on it, comment \`/untake\` so someone else can take it.`,
               );
             } catch {
               core.warning("GitHub assigned the issue, but the confirmation comment failed.");
