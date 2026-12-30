@@ -238,6 +238,9 @@ async function untake({ comment = "/untake", assignees = ["alex", "sam"], state 
 test("/take and /untake accept trailing text and surrounding whitespace, while ignoring quotes, code and lookalikes", async () => {
   for (const comment of [
     "/take",
+    "/ take",
+    "  /   take - I'll fix this  ",
+    "/\u00A0take",
     "   /take   ",
     "    /take - on it   ",
     "/take - I'll fix this with a test.",
@@ -262,16 +265,21 @@ test("/take and /untake accept trailing text and surrounding whitespace, while i
     "To claim an issue, write:\n\n    line 1\n    /take",
     "To claim an issue, write:\n\n\t/take",
     "Please use /take here",
+    "Please use / take here",
+    "/\ntake",
     "/taken already?",
+    "/ taken already?",
     "/takeover",
     "/take/path/to/file",
+    "/ take/path/to/file",
   ]) {
     assert.deepEqual(await take({ comment }), {}, `expected no claim for: ${JSON.stringify(comment)}`);
   }
 
   for (const comment of [
     "  /untake  ",
-    "/untake - sorry, no time this week",
+    "/ untake",
+    "/ untake - sorry, no time this week",
     "No longer free.\n/untake: someone else can grab it",
     "No longer free.\n\t/untake now",
   ]) {
@@ -283,6 +291,8 @@ test("/take and /untake accept trailing text and surrounding whitespace, while i
     "# Example\n    /untake",
     "````md\n```\n/untake example\n```\n````",
     "/untaken",
+    "/ untaken",
+    "/\nuntake",
     "/untake/path",
     "To give up:\n\n    /untake",
     "To give up:\n\n\t/untake",

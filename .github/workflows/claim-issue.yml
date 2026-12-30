@@ -41,7 +41,7 @@ jobs:
     # Two simultaneous claims by one contributor must not both take the last slot,
     # and a claim right after `/untake` must see the freed one.
     concurrency:
-      group: claim-issue-${{ inputs.exclude-open-prs && (contains(github.event.comment.body, '/take') || contains(github.event.comment.body, '/untake')) && github.event.comment.user.login || github.run_id }}
+      group: claim-issue-${{ inputs.exclude-open-prs && contains(github.event.comment.body, '/') && contains(github.event.comment.body, 'take') && github.event.comment.user.login || github.run_id }}
       queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -95,9 +95,9 @@ jobs:
             const text = prose(comment.body);
             // Any comment starting with `/take` (or a line starting with it,
             // outside quotes and code blocks) claims the issue, regardless of
-            // trailing text or surrounding whitespace.
+            // trailing text, surrounding whitespace or spaces after `/`.
             const isCommand = (name) => {
-              const cmd = new RegExp(`^\\/${name}(?![a-z0-9_/])`, "i");
+              const cmd = new RegExp(`^\\/[ \\t\\u00A0]*${name}(?![a-z0-9_/])`, "i");
               if (cmd.test(comment.body.trimStart())) return true;
               let inParagraph = false;
               for (const line of text.split(/\r?\n/)) {
