@@ -20,9 +20,9 @@ on:
         type: number
         default: 3
       exclude-open-prs:
-        description: Only count issues without an open pull request from the contributor.
+        description: Only count issues without an open pull request from the contributor. Set to false to count every open issue assigned to them.
         type: boolean
-        default: false
+        default: true
       claim-labels:
         description: Comma-separated labels that open an issue for `/take`.
         type: string
@@ -266,6 +266,10 @@ jobs:
             };
             const numbers = (pulls) => [...new Set(pulls.map((pr) => `#${pr.number}`))];
 
+            // claim-reminders.yml finds refusals by this marker and tells the
+            // contributor once when they have room again.
+            const retry = `comment \`/take\` here again. I'll also remind you once you have room, if this issue is still free.\n<!-- claim-limit:${login} -->`;
+
             // Returns why `/take` can't assign the commenter, or nothing when
             // it can.
             const refusal = async () => {
@@ -321,10 +325,10 @@ jobs:
                     const pending = held.filter((i) => !covered.has(i.number));
                     if (pending.length < max) return;
                     const list = pending.map((i) => `#${i.number}`).join(", ");
-                    return `You already hold ${pending.length} issues without your own open pull request (${list}). The limit is ${max}. Issues covered by your open pull requests here don't count. Finish one, give one up by commenting \`/untake\` on it, or reference the issue in your pull request title, description or commit message and retry \`/take\`.`;
+                    return `You already hold ${pending.length} issues without your own open pull request (${list}), and the limit is ${max}. Once you've opened a pull request that names one of them in its title, description or a commit message, or given one up by commenting \`/untake\` on it, ${retry}`;
                   }
                   const list = held.map((i) => `#${i.number}`).join(", ");
-                  return `You already hold ${held.length} open issues here (${list}), and the limit is ${max}. Please finish one of them first or give one up by commenting \`/untake\` on it, so others get a chance too.`;
+                  return `You already hold ${held.length} open issues here (${list}), and the limit is ${max}. Once one of them is finished, or you've given one up by commenting \`/untake\` on it, ${retry}`;
                 }
               }
             };

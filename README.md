@@ -14,24 +14,27 @@ A comment starting with `/untake` (or with a line starting with `/untake`, outsi
 
 | Input             | Type   | Default                        | Meaning                                               |
 | ----------------- | ------ | ------------------------------ | ----------------------------------------------------- |
-| `exclude-open-prs` | boolean | `false` | Count only issues without a matching open pull request by the contributor. |
-| `max-open-claims` | number | `3`                            | Open issues one contributor can hold at a time        |
+| `exclude-open-prs` | boolean | `true` | Count only issues without a matching open pull request by the contributor. Set to `false` to count every open issue assigned to them. |
+| `max-open-claims` | number | `3`                            | Issues that count towards the limit one contributor can hold at a time |
 | `claim-labels`    | string | `help wanted,good first issue` | Comma-separated labels that open an issue for `/take` |
 | `blocking-labels` | string | (empty) | Comma-separated labels that prevent claims. Setting this input also checks for open blocking issues. |
 | `available-issues-url` | string | (empty) | Link in replies that direct a contributor to another issue |
 
-With `exclude-open-prs: true`, six assigned issues with matching open pull requests leave three more slots at the default limit. A contributor at the limit can still claim an issue their open pull request covers. The workflow checks the contributor's open pull requests in this repository, including drafts. A closing link or an issue reference in the title, description or a commit message counts. Use `#123`, `owner/repo#123` or the full GitHub issue URL. A closed pull request stops counting as coverage. Availability checks still apply.
+By default, work that waits for review doesn't use up a slot: six assigned issues with matching open pull requests still leave three slots. A contributor at the limit can still claim an issue their open pull request covers. The workflow checks the contributor's open pull requests in this repository, including drafts. A closing link or an issue reference in the title, description or a commit message counts. Use `#123`, `owner/repo#123` or the full GitHub issue URL. A closed pull request stops counting as coverage. Availability checks still apply.
 
 Job permissions to grant: `issues: write`, `pull-requests: read`.
 
 ### `claim-reminders.yml`
 
-Called from a scheduled workflow. For each open issue with a contributor assignee, it reminds them in the issue `nudge-after-days` after the assignment, their last comment there or the close of their last unmerged pull request for it. If `unassign-after-days` pass after the reminder without a reply or a pull request, it unassigns them with a note. An open, draft or merged pull request from the assignee that references the issue stops the reminders for good. Assignees with write access, the repository owner and bots are never touched.
+Called from an hourly scheduled workflow. For each open issue with a contributor assignee, it reminds them in the issue `nudge-after-days` after the assignment, their last comment there or the close of their last unmerged pull request for it. If `unassign-after-days` pass after the reminder without a reply or a pull request, it unassigns them with a note. An open, draft or merged pull request from the assignee that references the issue stops the reminders for good. Assignees with write access, the repository owner and bots are never touched.
 
 | Input                 | Type   | Default | Meaning                                                |
 | --------------------- | ------ | ------- | ------------------------------------------------------ |
 | `nudge-after-days`    | number | `14`    | Days without a pull request before the reminder        |
 | `unassign-after-days` | number | `7`     | Days after the reminder before the assignee is removed |
+| `max-open-claims`, `exclude-open-prs`, `claim-labels`, `blocking-labels` | | as in `claim-issue.yml` | Set these to the same values as in the caller of `claim-issue.yml` |
+
+It also follows up when `/take` refused a contributor because of the claim limit. Once they have room and the issue is still open, unassigned and without an open pull request, they get one comment that asks them to comment `/take` again if they still want it. Someone who was refused several issues gets one comment that lists them. It never assigns anyone, and it skips refusals older than 30 days or followed by a later answer from the bot. The hidden `claim-limit` marker in the refusal tracks this, so refusals from versions before v1.9.0 get no follow-up.
 
 Job permissions to grant: `issues: write`, `pull-requests: read`.
 
@@ -90,7 +93,7 @@ jobs:
 name: Claim reminders
 on:
   schedule:
-    - cron: "23 7 * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 permissions: {}
 concurrency:

@@ -12,6 +12,7 @@ function workflow(name) {
 
 const check = workflow("pr-claim-check");
 const claim = workflow("claim-issue");
+const remind = workflow("claim-reminders");
 const repo = { owner: "team", repo: "project" };
 const warning = {
   id: 12,
@@ -143,9 +144,9 @@ async function take({ outputs = {}, warnings = [], exclude = false, held = [], p
   return outputs;
 }
 
-test("the default cap rejects a fourth issue and ignores pull requests", async () => {
+test("without the open PR exclusion, the cap counts every held issue but no pull requests", async () => {
   const held = [{ number: 1 }, { number: 2 }, { number: 3 }];
-  const options = { held: [...held, { number: 4, pull_request: {} }] };
+  const options = { exclude: false, held: [...held, { number: 4, pull_request: {} }] };
   const replies = [];
   assert.deepEqual(await take({
     ...options,
@@ -172,6 +173,11 @@ test("concurrent claims by one contributor wait for each other without dropping 
   assert.match(block, /\n      queue: max\n$/);
   assert.doesNotMatch(block, /cancel-in-progress/);
   assert.equal(yaml.match(/^ +queue:/gm)?.length, 1);
+});
+
+test("issues with the contributor's own open PR don't count unless a repository opts out", () => {
+  const yaml = readFileSync(new URL("../.github/workflows/claim-issue.yml", import.meta.url), "utf8");
+  assert.match(yaml, /^      exclude-open-prs:\n(?: {8}.+\n)* {8}default: true\n/m);
 });
 
 test("six covered issues leave three slots, and a matching PR bypasses a full quota", async () => {
@@ -219,6 +225,98 @@ test("other authors, foreign issues and lookalike numbers leave the quota full",
   await take({ ...options, comment: "can I take this" });
   assert.equal(replies.length, 2);
   for (const reply of replies) assert.match(reply, /#1, #2, #3/);
+});
+
+// A refusal exactly as the claim workflow writes it, so both workflows must agree
+// on the marker.
+async function refusal(number, { hoursAgo = 2, ...options } = {}) {
+  let text;
+  await take({
+    held: [{ number: 1 }, { number: 2 }, { number: 3 }],
+    createComment: ({ body }) => { text = body; }, ...options,
+  });
+  return { number, comments: [botComment(text, { id: number * 10, hoursAgo })] };
+}
+
+function botComment(body, { id = 1, hoursAgo = 1, login = "github-actions" } = {}) {
+  return {
+    databaseId: id, body, author: { __typename: "Bot", login },
+    createdAt: new Date(Date.now() - hoursAgo * 3600_000).toISOString(),
+  };
+}
+
+// Runs the reminders for a contributor who holds `held`. `pulls` maps an issue
+// to the pull requests that close or mention it.
+async function room({ issues, held = [1, 2], pulls = {}, exclude = true, blocking = "" }) {
+  const calls = [];
+  const openIssues = held.map(number => ({ number, assignees: [] }));
+  await remind({
+    rest: { issues: {
+      listForRepo() {},
+      updateComment: async ({ comment_id, body }) => {
+        calls.push(["update", comment_id]);
+        for (const issue of issues) for (const c of issue.comments) if (c.databaseId === comment_id) c.body = body;
+      },
+      createComment: async ({ issue_number, body }) => { calls.push(["comment", issue_number, body]); },
+    } },
+    paginate: async (_method, { assignee }) => (assignee === "*" ? [] : openIssues),
+    graphql: async (query, variables) => {
+      if (query.includes("issues(states: OPEN")) {
+        return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: issues.map(issue => ({
+          number: issue.number, labels: { nodes: (issue.labels ?? []).map(name => ({ name })) },
+          issueDependenciesSummary: { blockedBy: issue.blockedBy ?? 0 }, comments: { nodes: issue.comments },
+        })) } } };
+      }
+      const prs = (pulls[variables.number] ?? []).map(({ closes, ...pr }) => ({
+        closes, pr: { number: 9, state: "OPEN", title: "", body: "", author: { login: "alex" },
+                      repository: { nameWithOwner: "team/project" }, ...pr },
+      }));
+      return { repository: { issue: {
+        closedByPullRequestsReferences: { nodes: prs.filter(p => p.closes).map(p => p.pr) },
+        timelineItems: { nodes: prs.filter(p => !p.closes).map(p => ({ source: p.pr })) },
+      } } };
+    },
+  }, { repo }, { info() {}, warning() {} }, { env: {
+    NUDGE_AFTER_DAYS: "14", UNASSIGN_AFTER_DAYS: "7", MAX_OPEN_CLAIMS: "3",
+    EXCLUDE_OPEN_PRS: String(exclude), CLAIM_LABELS: "help wanted", BLOCKING_LABELS: blocking,
+  } });
+  return calls;
+}
+
+test("a refused contributor hears once, in one comment, that there is room again", async () => {
+  const issues = [await refusal(8, { hoursAgo: 1 }), await refusal(7, { hoursAgo: 3 })];
+  assert.deepEqual(await room({ issues, held: [1, 2, 3] }), []);
+  const calls = await room({ issues });
+  assert.deepEqual(calls.map(([op, id]) => [op, id]), [["update", 70], ["update", 80], ["comment", 7]]);
+  assert.match(calls[2][2], /^@alex You have room for another issue here.*#7, #8\. Comment `\/take`/);
+  assert.deepEqual(await room({ issues }), []);
+  for (const options of [{ exclude: false }, { comment: "can I take this" }]) {
+    const [, [, , body]] = await room({ issues: [await refusal(7, options)] });
+    assert.match(body, /this one is still free/);
+  }
+});
+
+test("an open pull request frees a slot in the reminder as it does for /take", async () => {
+  const run = async (pr, options) =>
+    (await room({ issues: [await refusal(7)], held: [1, 2, 3], pulls: { 1: [pr] }, ...options })).length > 0;
+  assert.equal(await run({ closes: true }), true);
+  assert.equal(await run({ body: "Part of #1" }), true);
+  for (const pr of [{ body: "Part of #12" }, { closes: true, state: "CLOSED" }, { closes: true, author: { login: "sam" } }]) {
+    assert.equal(await run(pr), false);
+  }
+  assert.equal(await run({ closes: true }, { exclude: false }), false);
+});
+
+test("the reminder skips issues that are taken, blocked, answered since, stale or not refused by the bot", async () => {
+  const issue = await refusal(7);
+  assert.deepEqual(await room({ issues: [issue], pulls: { 7: [{ author: { login: "sam" } }] } }), []);
+  assert.deepEqual(await room({ issues: [{ ...issue, blockedBy: 1 }], blocking: "blocked" }), []);
+  assert.deepEqual(await room({ issues: [{ ...issue, labels: ["blocked"] }], blocking: "blocked" }), []);
+  const later = botComment("@alex Thanks for letting us know.", { hoursAgo: 0 });
+  assert.deepEqual(await room({ issues: [{ ...issue, comments: [...issue.comments, later] }] }), []);
+  assert.deepEqual(await room({ issues: [await refusal(7, { hoursAgo: 31 * 24 })] }), []);
+  const copied = botComment(issue.comments[0].body, { login: "other-bot" });
+  assert.deepEqual(await room({ issues: [{ ...issue, comments: [copied] }] }), []);
 });
 
 async function untake({ comment = "/untake", assignees = ["alex", "sam"], state = "open", ...options } = {}) {
