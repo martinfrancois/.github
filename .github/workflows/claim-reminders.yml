@@ -199,9 +199,50 @@ jobs:
             const claimLabels = labelSet(process.env.CLAIM_LABELS);
             const blockingLabels = labelSet(process.env.BLOCKING_LABELS);
             const max = Number(process.env.MAX_OPEN_CLAIMS);
-            const here = `${owner}/${repo}`;
+
+            // Same block in claim-issue.yml and claim-reminders.yml; a test compares them.
+            const here = `${owner}/${repo}`.toLowerCase();
+            // Quotes and fenced code don't count, so quoting a comment or
+            // showing the command doesn't claim anything.
+            const prose = (body) => {
+              const own = [];
+              let fence = null;
+              for (const line of body.split(/\r?\n/)) {
+                if (fence === null) {
+                  const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+                  if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+                    fence = { char: open[1][0], len: open[1].length };
+                    own.push("");
+                    continue;
+                  }
+                } else {
+                  const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+                  if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
+                    fence = null;
+                  }
+                  own.push("");
+                  continue;
+                }
+                if (line.trimStart().startsWith(">")) own.push("");
+                else own.push(line);
+              }
+              return own.join("\n");
+            };
+            // The issues of this repository that a pull request text names.
+            const references = (text) => {
+              // A Markdown link's destination determines which repository it names.
+              const visible = prose(text.replace(/<!--[\s\S]*?-->/g, " "))
+                .replace(/`[^`\n]*`/g, " ")
+                .replace(/\[[^\]\n]*\]\(([^)\n]*)\)/g, " $1 ");
+              const ref = /(?:^|[\s([{,:;*_<~])(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+))?#)(\d+)(?![a-z0-9])/gi;
+              return [...visible.matchAll(ref)]
+                .filter(([, url, slug]) => (url || slug || here).toLowerCase() === here)
+                .map(([, , , id]) => Number(id));
+            };
+            // End of the same block.
+
             const openHere = (prs) =>
-              prs.filter((pr) => pr.state === "OPEN" && pr.repository.nameWithOwner === here);
+              prs.filter((pr) => pr.state === "OPEN" && pr.repository.nameWithOwner.toLowerCase() === here);
 
             // The refusals nobody followed up on, oldest first, per contributor.
             const refused = new Map();
@@ -263,9 +304,8 @@ jobs:
               let counted = held.length;
               if (process.env.EXCLUDE_OPEN_PRS === "true") {
                 for (const { number } of held) {
-                  const names = new RegExp(`(?:^|[^\\w/])#${number}(?!\\w)|/${here}/issues/${number}(?!\\w)`, "i");
                   const covered = openHere(await pullRequests(number)).some(
-                    (pr) => pr.author?.login === login && (pr.closes || names.test(`${pr.title}\n${pr.body}`)),
+                    (pr) => pr.author?.login === login && (pr.closes || references(`${pr.title}\n\n${pr.body}`).includes(number)),
                   );
                   if (covered) counted--;
                 }

@@ -296,12 +296,18 @@ test("a refused contributor hears once, in one comment, that there is room again
   }
 });
 
+test("both workflows read issue references with the same code", () => {
+  const block = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8")
+    .match(/\/\/ Same block in[^]*?\/\/ End of the same block\./)[0];
+  assert.equal(block("claim-reminders"), block("claim-issue"));
+});
+
 test("an open pull request frees a slot in the reminder as it does for /take", async () => {
   const run = async (pr, options) =>
     (await room({ issues: [await refusal(7)], held: [1, 2, 3], pulls: { 1: [pr] }, ...options })).length > 0;
   assert.equal(await run({ closes: true }), true);
-  assert.equal(await run({ body: "Part of #1" }), true);
-  for (const pr of [{ body: "Part of #12" }, { closes: true, state: "CLOSED" }, { closes: true, author: { login: "sam" } }]) {
+  assert.equal(await run({ body: "Part of team/project#1" }), true);
+  for (const pr of [{ body: "> Fix #1" }, { body: "Part of #12" }, { closes: true, state: "CLOSED" }, { closes: true, author: { login: "sam" } }]) {
     assert.equal(await run(pr), false);
   }
   assert.equal(await run({ closes: true }, { exclude: false }), false);
