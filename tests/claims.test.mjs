@@ -247,19 +247,26 @@ function botComment(body, { id = 1, hoursAgo = 1, login = "github-actions" } = {
 
 // Runs the reminders for a contributor who holds `held`. `pulls` maps an issue
 // to the pull requests that close or mention it.
-async function room({ issues, held = [1, 2], pulls = {}, exclude = true, blocking = "" }) {
+async function room({ issues, held = [1, 2], pulls = {}, exclude = true, blocking = "", timeline = [] }) {
   const calls = [];
   const openIssues = held.map(number => ({ number, assignees: [] }));
   await remind({
-    rest: { issues: {
+    rest: { repos: {
+      getCollaboratorPermissionLevel: async () => ({ data: { permission: "read" } }),
+    }, issues: {
       listForRepo() {},
+      listEventsForTimeline() {},
       updateComment: async ({ comment_id, body }) => {
         calls.push(["update", comment_id]);
         for (const issue of issues) for (const c of issue.comments) if (c.databaseId === comment_id) c.body = body;
       },
       createComment: async ({ issue_number, body }) => { calls.push(["comment", issue_number, body]); },
     } },
-    paginate: async (_method, { assignee }) => (assignee === "*" ? [] : openIssues),
+    paginate: async (_method, { assignee, issue_number }) => {
+      if (issue_number !== undefined) return timeline;
+      if (assignee === "*") return timeline.length ? [{ number: 1, assignees: [{ login: "alex" }] }] : [];
+      return openIssues;
+    },
     graphql: async (query, variables) => {
       if (query.includes("issues(states: OPEN")) {
         return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: issues.map(issue => ({
@@ -300,6 +307,21 @@ test("both workflows read issue references with the same code", () => {
   const block = name => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8")
     .match(/\/\/ Same block in[^]*?\/\/ End of the same block\./)[0];
   assert.equal(block("claim-reminders"), block("claim-issue"));
+});
+
+test("only pull requests here stop a reminder or restart the inactivity timer", async () => {
+  const timeline = [{ event: "assigned", assignee: { login: "alex" }, created_at: "2020-01-01T00:00:00Z" }];
+  for (const state of ["OPEN", "MERGED", "CLOSED"]) {
+    const closedAt = state === "OPEN" ? null : new Date().toISOString();
+    const run = nameWithOwner => room({
+      issues: [], timeline, pulls: { 1: [{ state, closedAt, repository: { nameWithOwner } }] },
+    });
+    for (const elsewhere of ["alex/project", "team/other"]) {
+      const calls = await run(elsewhere);
+      assert.deepEqual(calls.map(([op, id]) => [op, id]), [["comment", 1]], `${state} in ${elsewhere}`);
+    }
+    assert.deepEqual(await run("Team/Project"), [], state);
+  }
 });
 
 test("an open pull request frees a slot in the reminder as it does for /take", async () => {
