@@ -1,0 +1,16 @@
+name: Remind this repository's assignees
+# Reminds assignees without a pull request and releases quiet claims.
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: claim-reminders
+  cancel-in-progress: false
+jobs:
+  remind:
+    permissions:
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/claim-reminders.yml

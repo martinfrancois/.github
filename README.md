@@ -131,6 +131,10 @@ GitHub turns off scheduled workflows in a public repository after 60 days withou
 - The documented callers don't use `pull_request_target`. Scheduled runs use the default branch's workflow, so a pull request can't change what runs, and nothing here checks out pull request code.
 - Comments made with `GITHUB_TOKEN` don't trigger workflows, and bot comments are skipped, so the workflows can't loop.
 
+## Contributing
+
+This repository runs the claim flow for its own issues through the `self-*.yml` workflows, which call the shared ones. Comment `/take` on an issue labeled `help wanted` or `good first issue` and wait for the assignment before you open a pull request. Comment `/untake` if you stop working on it. Without a pull request or a reply, you get a reminder after 14 days, and the issue is released 7 days later.
+
 ## Releases
 
 Run `node --test tests/*.test.mjs` and `actionlint` before submitting a change.

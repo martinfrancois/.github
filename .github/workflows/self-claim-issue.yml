@@ -1,0 +1,13 @@
+name: Claim this repository's issues
+# `/take` on an issue in this repository assigns it to the commenter. It runs
+# the shared workflow from the default branch, so there is no release to pin.
+on:
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  claim:
+    permissions:
+      issues: write
+      pull-requests: read
+    uses: ./.github/workflows/claim-issue.yml
