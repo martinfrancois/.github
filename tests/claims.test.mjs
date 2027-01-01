@@ -499,5 +499,25 @@ test("the claim check only counts competing pull requests from this repository",
     comments: [], labelled: false, cleanup: false,
   });
   assert.deepEqual(otherCase.map(([op]) => op), ["addLabels", "createComment"]);
-  assert.match(queries[0].query, /closedByPullRequestsReferences\(first: 20[^)]*\)\s*\{\s*nodes \{ number repository \{ nameWithOwner \} \}/);
+  assert.match(queries[0].query, /closedByPullRequestsReferences\(first: 20[^)]*\)\s*\{\s*nodes \{ number author \{ login \} repository \{ nameWithOwner \} \}/);
+});
+
+test("the author's own other pull request is no claim conflict", async () => {
+  const own = { ...closingPr(777), author: { login: "alex" } };
+  const comments = [{ ...warning, body: warning.body.replace("#681:unassigned", "#681:open:777") }];
+  const scheduled = { cleanup: false, remove: false };
+  const cleared = await scan({ ...scheduled, comments, closingNodes: [own] });
+  assert.deepEqual(cleared.map(([op]) => op), ["removeLabel", "updateComment"]);
+  assert.match(cleared[1][1].body, /findings: none/);
+  const fresh = { ...scheduled, comments: [], labelled: false };
+  assert.deepEqual(await scan({ ...fresh, closingNodes: [own] }), []);
+
+  // Someone else's pull request, a deleted account's, or a missing claim still counts.
+  for (const author of [{ login: "sam" }, null]) {
+    const calls = await scan({ ...fresh, closingNodes: [own, { ...closingPr(778), author }] });
+    assert.deepEqual(calls.map(([op]) => op), ["addLabels", "createComment"]);
+    assert.match(calls[1][1].body, /findings: #681:open:778 /);
+  }
+  const unclaimed = await scan({ ...fresh, assignees: [], closingNodes: [own] });
+  assert.match(unclaimed[1][1].body, /findings: #681:unassigned /);
 });

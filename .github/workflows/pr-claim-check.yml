@@ -4,9 +4,9 @@ name: PR claim check
 # blocks pull_request_target by default on public repositories.
 #
 # Scans the open pull requests from contributors and comments on and labels
-# one that closes an issue its author doesn't hold, or an issue that another
-# open pull request already closes. A pull request that closes no issue (a
-# small fix) passes. Each pull request gets at most one comment, edited when
+# one that closes an issue its author doesn't hold, or an issue that someone
+# else's open pull request already closes. A pull request that closes no issue
+# (a small fix) passes. Each pull request gets at most one comment, edited when
 # the findings change, and the label only with that first comment, so a label
 # a maintainer removes stays removed. Pull requests opened before
 # `skip-opened-before` are left alone unless they carry the label.
@@ -86,7 +86,7 @@ jobs:
                   repository { nameWithOwner }
                   assignees(first: 10) { nodes { login } }
                   closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
-                    nodes { number repository { nameWithOwner } }
+                    nodes { number author { login } repository { nameWithOwner } }
                   }
                 }
               }
@@ -145,6 +145,8 @@ jobs:
                 }
                 const otherPrs = issue.closedByPullRequestsReferences.nodes
                   .filter((p) => p.repository.nameWithOwner.toLowerCase() === currentRepo)
+                  // Two pull requests by one person aren't two people doing the same work.
+                  .filter((p) => p.author?.login !== author)
                   .map((p) => p.number)
                   .filter((n) => n !== pr.number);
                 if (otherPrs.length > 0) {
