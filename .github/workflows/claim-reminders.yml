@@ -9,9 +9,6 @@ name: Claim reminders
 # closed without merging, the wait starts again from the close date.
 # Maintainers (write access or the repository owner) and bots are never
 # touched.
-#
-# Also tells contributors once when they have room for an issue that `/take`
-# refused them because of the claim limit.
 on:
   workflow_call:
     inputs:
@@ -23,21 +20,6 @@ on:
         description: Days after the reminder, without a pull request or a reply from the assignee, before the assignee is removed.
         type: number
         default: 7
-      max-open-claims:
-        description: Same value as in the caller of claim-issue.yml.
-        type: number
-        default: 3
-      exclude-open-prs:
-        description: Same value as in the caller of claim-issue.yml.
-        type: boolean
-        default: true
-      claim-labels:
-        description: Same value as in the caller of claim-issue.yml.
-        type: string
-        default: help wanted,good first issue
-      blocking-labels:
-        description: Same value as in the caller of claim-issue.yml.
-        type: string
 permissions: {}
 jobs:
   remind:
@@ -49,10 +31,6 @@ jobs:
     env:
       NUDGE_AFTER_DAYS: ${{ inputs.nudge-after-days }}
       UNASSIGN_AFTER_DAYS: ${{ inputs.unassign-after-days }}
-      MAX_OPEN_CLAIMS: ${{ inputs.max-open-claims }}
-      EXCLUDE_OPEN_PRS: ${{ inputs.exclude-open-prs }}
-      CLAIM_LABELS: ${{ inputs.claim-labels }}
-      BLOCKING_LABELS: ${{ inputs.blocking-labels }}
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -89,7 +67,7 @@ jobs:
             // and state (OPEN, CLOSED or MERGED; a draft is OPEN).
             const pullRequests = async (number) => {
               const currentRepo = `${owner}/${repo}`.toLowerCase();
-              const fields = "number state closedAt title body author { login } repository { nameWithOwner }";
+              const fields = "number state closedAt author { login } repository { nameWithOwner }";
               const { repository } = await github.graphql(
                 `query($owner: String!, $repo: String!, $number: Int!) {
                   repository(owner: $owner, name: $repo) {
@@ -106,7 +84,7 @@ jobs:
                 { owner, repo, number },
               );
               return [
-                ...repository.issue.closedByPullRequestsReferences.nodes.map((pr) => ({ ...pr, closes: true })),
+                ...repository.issue.closedByPullRequestsReferences.nodes,
                 ...repository.issue.timelineItems.nodes.map((n) => n.source),
               ].filter((pr) => pr?.number && pr.repository.nameWithOwner.toLowerCase() === currentRepo);
             };
@@ -190,156 +168,4 @@ jobs:
                   });
                 }
               }
-            }
-
-            // `/take` refuses a contributor who is at the claim limit and leaves
-            // a marker in its reply. Tell them once when they have room again and
-            // the issue is still free. This never assigns anyone, because they may
-            // have moved on.
-            const labelSet = (value) => (value || "").split(",").map((l) => l.trim()).filter(Boolean);
-            const claimLabels = labelSet(process.env.CLAIM_LABELS);
-            const blockingLabels = labelSet(process.env.BLOCKING_LABELS);
-            const max = Number(process.env.MAX_OPEN_CLAIMS);
-
-            // Same block in claim-issue.yml and claim-reminders.yml; a test compares them.
-            const here = `${owner}/${repo}`.toLowerCase();
-            // Quotes and fenced code don't count, so quoting a comment or
-            // showing the command doesn't claim anything.
-            const prose = (body) => {
-              const own = [];
-              let fence = null;
-              for (const line of body.split(/\r?\n/)) {
-                if (fence === null) {
-                  const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-                  if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-                    fence = { char: open[1][0], len: open[1].length };
-                    own.push("");
-                    continue;
-                  }
-                } else {
-                  const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-                  if (close && close[1][0] === fence.char && close[1].length >= fence.len) {
-                    fence = null;
-                  }
-                  own.push("");
-                  continue;
-                }
-                if (line.trimStart().startsWith(">")) own.push("");
-                else own.push(line);
-              }
-              return own.join("\n");
-            };
-            // The issues of this repository that a pull request text names.
-            const references = (text) => {
-              // A Markdown link's destination determines which repository it names.
-              const visible = prose(text.replace(/<!--[\s\S]*?-->/g, " "))
-                .replace(/`[^`\n]*`/g, " ")
-                .replace(/\[[^\]\n]*\]\(([^)\n]*)\)/g, " $1 ");
-              const ref = /(?:^|[\s([{,:;*_<~])(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+))?#)(\d+)(?![a-z0-9])/gi;
-              return [...visible.matchAll(ref)]
-                .filter(([, url, slug]) => (url || slug || here).toLowerCase() === here)
-                .map(([, , , id]) => Number(id));
-            };
-            // End of the same block.
-
-            const openHere = (prs) =>
-              prs.filter((pr) => pr.state === "OPEN" && pr.repository.nameWithOwner.toLowerCase() === here);
-
-            // The refusals nobody followed up on, oldest first, per contributor.
-            const refused = new Map();
-            let after = null;
-            do {
-              const { repository } = await github.graphql(
-                `query($owner: String!, $repo: String!, $labels: [String!], $after: String) {
-                  repository(owner: $owner, name: $repo) {
-                    issues(states: OPEN, labels: $labels, filterBy: { assignee: null }, first: 50, after: $after) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes {
-                        number
-                        labels(first: 100) { nodes { name } }
-                        issueDependenciesSummary { blockedBy }
-                        comments(last: 100) {
-                          nodes { databaseId createdAt body author { __typename login } }
-                        }
-                      }
-                    }
-                  }
-                }`,
-                { owner, repo, labels: claimLabels, after },
-              );
-              const { nodes, pageInfo } = repository.issues;
-              for (const issue of nodes) {
-                if (
-                  blockingLabels.length > 0 &&
-                  (issue.issueDependenciesSummary?.blockedBy > 0 ||
-                    issue.labels.nodes.some((l) => blockingLabels.includes(l.name)))
-                ) continue;
-                // Only the bot's latest answer to a contributor counts, so a
-                // later `/take` or `/untake` replaces an earlier refusal.
-                const latest = new Map();
-                for (const comment of issue.comments.nodes) {
-                  if (comment.author?.__typename !== "Bot" || comment.author.login !== "github-actions") continue;
-                  const login = comment.body.match(/^(?:<!-- .* -->\n)?@([a-z\d-]+) /i)?.[1];
-                  if (login) latest.set(login, comment);
-                }
-                for (const [login, comment] of latest) {
-                  if (!comment.body.endsWith(`\n<!-- claim-limit:${login} -->`)) continue;
-                  // After a month the contributor has most likely moved on.
-                  if (now - Date.parse(comment.createdAt) > 30 * day) continue;
-                  refused.set(login, [...(refused.get(login) ?? []), { number: issue.number, comment }]);
-                }
-              }
-              after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
-            } while (after);
-
-            for (const [login, refusals] of refused) {
-              const held = (
-                await github.paginate(github.rest.issues.listForRepo, {
-                  owner,
-                  repo,
-                  state: "open",
-                  assignee: login,
-                  per_page: 100,
-                })
-              ).filter((i) => !i.pull_request);
-              let counted = held.length;
-              if (process.env.EXCLUDE_OPEN_PRS === "true") {
-                for (const { number } of held) {
-                  const covered = openHere(await pullRequests(number)).some(
-                    (pr) => pr.author?.login === login && (pr.closes || references(`${pr.title}\n\n${pr.body}`).includes(number)),
-                  );
-                  if (covered) counted--;
-                }
-              }
-              const room = max - counted;
-              if (room <= 0) continue;
-
-              const free = [];
-              for (const refusal of refusals) {
-                if (openHere(await pullRequests(refusal.number)).length === 0) free.push(refusal);
-              }
-              if (free.length === 0) continue;
-              free.sort((a, b) => Date.parse(a.comment.createdAt) - Date.parse(b.comment.createdAt));
-
-              // Mark the refusals first: a lost reminder is better than one that
-              // repeats every hour.
-              for (const { comment } of free) {
-                await github.rest.issues.updateComment({
-                  owner,
-                  repo,
-                  comment_id: comment.databaseId,
-                  body: comment.body.replace("<!-- claim-limit:", "<!-- claim-limit-reminded:"),
-                });
-              }
-              const issuesText = room === 1 ? "another issue" : `${room} more issues`;
-              core.info(`#${free[0].number}: telling ${login} about free slots`);
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: free[0].number,
-                body:
-                  free.length === 1
-                    ? `@${login} You have room for ${issuesText} here, and this one is still free. Comment \`/take\` if you still want it.`
-                    : `@${login} You have room for ${issuesText} here, and these ones you asked for are still free: ${free.map((r) => `#${r.number}`).join(", ")}. Comment \`/take\` on the ones you still want.`,
-              });
             }
