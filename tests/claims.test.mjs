@@ -19,10 +19,11 @@ const warning = {
   user: { type: "Bot", login: "github-actions[bot]" },
   body: "<!-- pr-claim-check -->\n<!-- findings: #681:unassigned -->\n@alex Thanks",
 };
+const closingPr = (number, nameWithOwner = "team/project") => ({ number, repository: { nameWithOwner } });
 
 async function scan({ comments = [warning], assignees = ["alex"], other = false,
                       labelled = true, cleanup = true, remove = true, deleted = false,
-                      incomplete = false, references = true, events = [], issue, onLookup, queries = [], claimedDuringPost = false, rivalAtLookup = false, old = false } = {}) {
+                      incomplete = false, references = true, events = [], issue, onLookup, queries = [], claimedDuringPost = false, rivalAtLookup = false, old = false, closingNodes, context = repo } = {}) {
   const calls = [];
   const pr = {
     number: 683, state: "OPEN", repository: { nameWithOwner: "team/project" }, createdAt: old ? "2026-10-01" : "2026-12-10", authorAssociation: "CONTRIBUTOR",
@@ -33,7 +34,7 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
       nodes: [{
         number: 681, repository: { nameWithOwner: "team/project" },
         assignees: { nodes: assignees.map(login => ({ login })) },
-        closedByPullRequestsReferences: { nodes: other ? [{ number: 777 }] : [] },
+        closedByPullRequestsReferences: { nodes: closingNodes ?? (other ? [closingPr(777)] : []) },
       }],
     },
   };
@@ -55,7 +56,7 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
     paginate: async method => {
       onLookup?.(pr);
       if (rivalAtLookup) {
-        pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [{ number: 777 }];
+        pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [closingPr(777)];
       }
       return method === issues.listEvents ? events : comments;
     },
@@ -64,7 +65,7 @@ async function scan({ comments = [warning], assignees = ["alex"], other = false,
       const page = { nodes: [structuredClone(pr)], pageInfo: {} };
       return { repository: { pullRequests: page, issue: { closedByPullRequestsReferences: page }, pullRequest: page.nodes[0] } };
     },
-  }, { repo, payload: { issue } }, { info() {} }, { env: {
+  }, { repo: context, payload: { issue } }, { info() {} }, { env: {
     CONFLICT_LABEL: "claim conflict", SKIP_OPENED_BEFORE: "2026-11-09",
     CLEANUP_ONLY: String(cleanup), DELETE_RESOLVED: String(remove),
   } });
@@ -108,7 +109,7 @@ test("a cleanup scan never opens new warnings and scheduled scans still do", asy
   assert.equal((await scan({ cleanup: false, remove: false }))[1][0], "updateComment");
 });
 
-async function take({ outputs = {}, warnings = [], comment = "/take", comments = [], linked = [], ...overrides } = {}) {
+async function take({ outputs = {}, warnings = [], comment = "/take", comments = [], linked = [], mentioned = [], queries = [], ...overrides } = {}) {
   const issues = {
     get: async () => ({ data: { state: "open", assignees: [], labels: [{ name: "help wanted" }] } }),
     addAssignees: async () => ({ data: { assignees: [{ login: "alex" }] } }),
@@ -123,10 +124,13 @@ async function take({ outputs = {}, warnings = [], comment = "/take", comments =
       if (method === issues.listForRepo) assert.fail("must not check held-issue count");
       return comments;
     },
-    graphql: async () => ({ repository: { issue: {
-      closedByPullRequestsReferences: { nodes: linked },
-      timelineItems: { nodes: [] },
-    } } }),
+    graphql: async (query) => {
+      queries.push(query);
+      return { repository: { issue: {
+        closedByPullRequestsReferences: { nodes: linked },
+        timelineItems: { nodes: mentioned.map(pr => ({ source: pr })) },
+      } } };
+    },
   }, { repo, issue: { number: 681 }, payload: { comment: { body: comment, user: { login: "alex" } } } },
   { setOutput: (key, value) => { outputs[key] = value; }, warning: message => warnings.push(message) },
   { env: { CLAIM_LABELS: "help wanted", BLOCKING_LABELS: "" } });
@@ -276,7 +280,7 @@ test("/untake removes only the commenter and names their open pull request", asy
   const calls = await untake();
   assert.deepEqual(calls.map(([op]) => op), ["remove", "reply"]);
   assert.deepEqual(calls[0][1], ["alex"]);
-  const linked = [{ number: 5, author: { login: "alex" } }, { number: 6, author: { login: "sam" } }];
+  const linked = [{ ...closingPr(5), author: { login: "alex" } }, { ...closingPr(6), author: { login: "sam" } }];
   const [, [, body]] = await untake({ linked });
   assert.match(body, /#5/);
   assert.doesNotMatch(body, /#6/);
@@ -414,7 +418,7 @@ test("a label edit does not trigger a second read of comments against stale find
   let reads = 0;
   const calls = await scan({ onLookup(pr) {
     if (++reads === 1) pr.labels.nodes.push({ name: "bug" });
-    else pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [{ number: 777 }];
+    else pr.closingIssuesReferences.nodes[0].closedByPullRequestsReferences.nodes = [closingPr(777)];
   }});
   assert.equal(reads, 1);
   assert.equal(calls[1][0], "deleteComment");
@@ -442,4 +446,58 @@ test("cleanup leaves a PR alone when it now closes a different issue", async () 
     pr.closingIssuesReferences.nodes[0].assignees.nodes = [];
   }});
   assert.deepEqual(calls, []);
+});
+
+test("/take and /untake only count pull requests from this repository", async () => {
+  const forkPr = { ...closingPr(4, "alex/project"), state: "OPEN", author: { login: "sam" } };
+  const otherRepoPr = { ...closingPr(3, "team/other"), state: "OPEN", author: { login: "sam" } };
+  const herePr = { ...closingPr(5, "Team/Project"), state: "OPEN", author: { login: "sam" } };
+
+  assert.deepEqual(await take({ linked: [forkPr, otherRepoPr] }), { claimed: "true" });
+  assert.deepEqual(await take({ mentioned: [forkPr, { ...forkPr, state: "CLOSED" }] }), { claimed: "true" });
+
+  const replies = [];
+  const queries = [];
+  const blocked = await take({
+    linked: [forkPr, herePr],
+    mentioned: [{ ...forkPr, number: 2, state: "OPEN" }],
+    createComment: ({ body }) => replies.push(body),
+    queries,
+  });
+  assert.deepEqual(blocked, {});
+  assert.equal(replies.length, 1);
+  assert.match(replies[0], /already an open pull request/);
+  assert.match(replies[0], /#5\b/);
+  assert.doesNotMatch(replies[0], /#4\b|#2\b|#3\b/);
+  assert.match(queries[0], /closedByPullRequestsReferences\(first: 50[^)]*\)\s*\{\s*nodes \{ number author \{ login \} repository \{ nameWithOwner \} \}/);
+
+  assert.deepEqual(await take({ mentioned: [{ ...herePr }] }), {});
+
+  const calls = await untake({ linked: [{ ...forkPr, author: { login: "alex" } }] });
+  assert.deepEqual(calls.map(([op]) => op), ["remove", "reply"]);
+  assert.match(calls[1][1], /If you want to pick it up again/);
+  assert.doesNotMatch(calls[1][1], /Nobody else/);
+});
+
+test("the claim check only counts competing pull requests from this repository", async () => {
+  assert.deepEqual(await scan({
+    closingNodes: [closingPr(2, "alex/project"), closingPr(3, "team/other")],
+    comments: [], labelled: false, cleanup: false,
+  }), []);
+
+  const queries = [];
+  const calls = await scan({
+    closingNodes: [closingPr(2, "alex/project"), closingPr(683, "alex/project"), closingPr(777, "Team/Project")],
+    comments: [], labelled: false, cleanup: false, queries,
+  });
+  assert.deepEqual(calls.map(([op]) => op), ["addLabels", "createComment"]);
+  assert.match(calls[1][1].body, /#777\b/);
+  assert.doesNotMatch(calls[1][1].body, /#2\b|#3\b/);
+  // GitHub may spell the repository differently in the event and in the API answer.
+  const otherCase = await scan({
+    context: { owner: "Team", repo: "Project" }, closingNodes: [closingPr(777)],
+    comments: [], labelled: false, cleanup: false,
+  });
+  assert.deepEqual(otherCase.map(([op]) => op), ["addLabels", "createComment"]);
+  assert.match(queries[0].query, /closedByPullRequestsReferences\(first: 20[^)]*\)\s*\{\s*nodes \{ number repository \{ nameWithOwner \} \}/);
 });

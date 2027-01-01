@@ -55,6 +55,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
+            const currentRepo = `${owner}/${repo}`.toLowerCase();
             const cleanupOnly = process.env.CLEANUP_ONLY === "true";
             const deleteResolved = process.env.DELETE_RESOLVED === "true";
             const label = process.env.CONFLICT_LABEL;
@@ -85,7 +86,7 @@ jobs:
                   repository { nameWithOwner }
                   assignees(first: 10) { nodes { login } }
                   closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
-                    nodes { number }
+                    nodes { number repository { nameWithOwner } }
                   }
                 }
               }
@@ -143,6 +144,7 @@ jobs:
                   });
                 }
                 const otherPrs = issue.closedByPullRequestsReferences.nodes
+                  .filter((p) => p.repository.nameWithOwner.toLowerCase() === currentRepo)
                   .map((p) => p.number)
                   .filter((n) => n !== pr.number);
                 if (otherPrs.length > 0) {
@@ -184,12 +186,12 @@ jobs:
               return repository.pullRequest;
             };
             const eligible = (pr) => pr?.state === "OPEN" &&
-              pr.repository.nameWithOwner === `${owner}/${repo}` &&
+              pr.repository.nameWithOwner.toLowerCase() === currentRepo &&
               pr.author && pr.author.__typename !== "Bot" &&
               !["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.authorAssociation);
             const hasLabel = (pr) => pr.labels.nodes.some((l) => l.name === label);
             const issuesOf = (pr) => pr.closingIssuesReferences.nodes.filter(
-              (issue) => issue.repository.nameWithOwner === `${owner}/${repo}`,
+              (issue) => issue.repository.nameWithOwner.toLowerCase() === currentRepo,
             );
             const rechecked = new Set();
             for (const candidate of pullRequests) {

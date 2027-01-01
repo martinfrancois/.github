@@ -140,7 +140,7 @@ jobs:
                     issue(number: $number) {
                       issueDependenciesSummary @include(if: $checkDependencies) { blockedBy }
                       closedByPullRequestsReferences(first: 50, includeClosedPrs: false) {
-                        nodes { number author { login } }
+                        nodes { number author { login } repository { nameWithOwner } }
                       }
                       timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: 100) {
                         nodes {
@@ -161,12 +161,15 @@ jobs:
                 }`,
                 { owner, repo, number, checkDependencies },
               );
-              const linked = repository.issue.closedByPullRequestsReferences.nodes;
+              const currentRepo = `${owner}/${repo}`.toLowerCase();
+              const linked = repository.issue.closedByPullRequestsReferences.nodes.filter(
+                (pr) => pr.repository.nameWithOwner.toLowerCase() === currentRepo,
+              );
               const mentioned = repository.issue.timelineItems.nodes
                 .map((n) => n.source)
                 .filter(
                   (pr) =>
-                    pr?.state === "OPEN" && pr.repository.nameWithOwner === `${owner}/${repo}`,
+                    pr?.state === "OPEN" && pr.repository.nameWithOwner.toLowerCase() === currentRepo,
                 );
               return {
                 blocked: repository.issue.issueDependenciesSummary?.blockedBy > 0,
