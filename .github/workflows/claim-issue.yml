@@ -15,14 +15,6 @@ on:
         description: "'true' when GitHub assigned the issue to the commenter and the claim won any race."
         value: ${{ jobs.claim.outputs.claimed }}
     inputs:
-      max-open-claims:
-        description: Open issues one contributor can hold at a time. Maintainers have no cap.
-        type: number
-        default: 3
-      exclude-open-prs:
-        description: Only count issues without an open pull request from the contributor. Set to false to count every open issue assigned to them.
-        type: boolean
-        default: true
       claim-labels:
         description: Comma-separated labels that open an issue for `/take`.
         type: string
@@ -38,19 +30,12 @@ jobs:
   claim:
     # Comments on pull requests and comments from bots are ignored.
     if: ${{ !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' }}
-    # Two simultaneous claims by one contributor must not both take the last slot,
-    # and a claim right after `/untake` must see the freed one.
-    concurrency:
-      group: claim-issue-${{ inputs.exclude-open-prs && contains(github.event.comment.body, '/') && contains(github.event.comment.body, 'take') && github.event.comment.user.login || github.run_id }}
-      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
       pull-requests: read
     env:
-      EXCLUDE_OPEN_PRS: ${{ inputs.exclude-open-prs }}
-      MAX_OPEN_CLAIMS: ${{ inputs.max-open-claims }}
       BLOCKING_LABELS: ${{ inputs.blocking-labels }}
       AVAILABLE_ISSUES_URL: ${{ inputs.available-issues-url }}
       CLAIM_LABELS: ${{ inputs.claim-labels }}
@@ -66,8 +51,6 @@ jobs:
             const comment = context.payload.comment;
             const login = comment.user.login;
 
-            // Same block in claim-issue.yml and claim-reminders.yml; a test compares them.
-            const here = `${owner}/${repo}`.toLowerCase();
             // Quotes and fenced code don't count, so quoting a comment or
             // showing the command doesn't claim anything.
             const prose = (body) => {
@@ -94,18 +77,6 @@ jobs:
               }
               return own.join("\n");
             };
-            // The issues of this repository that a pull request text names.
-            const references = (text) => {
-              // A Markdown link's destination determines which repository it names.
-              const visible = prose(text.replace(/<!--[\s\S]*?-->/g, " "))
-                .replace(/`[^`\n]*`/g, " ")
-                .replace(/\[[^\]\n]*\]\(([^)\n]*)\)/g, " $1 ");
-              const ref = /(?:^|[\s([{,:;*_<~])(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/|(?:([\w.-]+\/[\w.-]+))?#)(\d+)(?![a-z0-9])/gi;
-              return [...visible.matchAll(ref)]
-                .filter(([, url, slug]) => (url || slug || here).toLowerCase() === here)
-                .map(([, , , id]) => Number(id));
-            };
-            // End of the same block.
             const text = prose(comment.body);
             // Any comment starting with `/take` (or a line starting with it,
             // outside quotes and code blocks) claims the issue, regardless of
@@ -160,72 +131,6 @@ jobs:
               ? `Please [choose an issue open to contributors](${available}).`
               : `Please pick another one from the ${labelList} list.`;
 
-            // Inspect current PR metadata only. Timeline comments and stale edits
-            // are not evidence that the assignee has opened a PR for the issue.
-            const coveredIssues = async () => {
-              const covered = new Set();
-              const read = (text) => references(text).forEach((id) => covered.add(id));
-
-              const fields = {
-                closingIssuesReferences: "number repository { nameWithOwner }",
-                commits: "commit { message }",
-              };
-              const readPages = async (pr, field, visit) => {
-                let page = pr[field];
-                for (;;) {
-                  page.nodes.forEach(visit);
-                  if (!page.pageInfo.hasNextPage) return;
-                  const { node } = await github.graphql(
-                    `query($id: ID!, $after: String!) {
-                      node(id: $id) { ... on PullRequest {
-                        ${field}(first: 100, after: $after) {
-                          nodes { ${fields[field]} } pageInfo { hasNextPage endCursor }
-                        }
-                      } }
-                    }`,
-                    { id: pr.id, after: page.pageInfo.endCursor },
-                  );
-                  page = node[field];
-                }
-              };
-
-              let after = null;
-              do {
-                const { repository } = await github.graphql(
-                  `query($owner: String!, $repo: String!, $after: String) {
-                    repository(owner: $owner, name: $repo) {
-                      pullRequests(states: OPEN, first: 20, after: $after) {
-                        pageInfo { hasNextPage endCursor }
-                        nodes {
-                          id author { login } title body
-                          closingIssuesReferences(first: 20) {
-                            nodes { ${fields.closingIssuesReferences} } pageInfo { hasNextPage endCursor }
-                          }
-                          commits(first: 20) {
-                            nodes { ${fields.commits} } pageInfo { hasNextPage endCursor }
-                          }
-                        }
-                      }
-                    }
-                  }`,
-                  { owner, repo, after },
-                );
-                const { nodes, pageInfo } = repository.pullRequests;
-                for (const pr of nodes) {
-                  if (pr.author?.login.toLowerCase() !== login.toLowerCase()) continue;
-                  read(pr.title);
-                  read(pr.body);
-                  await readPages(pr, "closingIssuesReferences", (issue) => {
-                    if (issue.repository.nameWithOwner.toLowerCase() === here) covered.add(issue.number);
-                  });
-                  await readPages(pr, "commits", ({ commit }) => read(commit.message));
-                  if (covered.has(number)) return covered;
-                }
-                after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
-              } while (after);
-              return covered;
-            };
-
             // Open pull requests in this repository that close or mention the
             // issue, and whether an open issue blocks it.
             const claimState = async (checkDependencies) => {
@@ -270,10 +175,6 @@ jobs:
             };
             const numbers = (pulls) => [...new Set(pulls.map((pr) => `#${pr.number}`))];
 
-            // claim-reminders.yml finds refusals by this marker and tells the
-            // contributor once when they have room again.
-            const retry = `comment \`/take\` here again. I'll also remind you once you have room, if this issue is still free.\n<!-- claim-limit:${login} -->`;
-
             // Returns why `/take` can't assign the commenter, or nothing when
             // it can.
             const refusal = async () => {
@@ -306,34 +207,6 @@ jobs:
               const others = numbers(pulls.filter((pr) => pr.author?.login !== login));
               if (others.length > 0) {
                 return `There's already an open pull request for this issue: ${others.join(", ")}. ${pickAnother}`;
-              }
-
-              const maintainer = ["OWNER", "MEMBER", "COLLABORATOR"].includes(
-                comment.author_association,
-              );
-              if (!maintainer) {
-                const max = Number(process.env.MAX_OPEN_CLAIMS);
-                const held = (
-                  await github.paginate(github.rest.issues.listForRepo, {
-                    owner,
-                    repo,
-                    state: "open",
-                    assignee: login,
-                    per_page: 100,
-                  })
-                ).filter((i) => !i.pull_request);
-                if (held.length >= max) {
-                  if (process.env.EXCLUDE_OPEN_PRS === "true") {
-                    const covered = await coveredIssues();
-                    if (covered.has(number)) return;
-                    const pending = held.filter((i) => !covered.has(i.number));
-                    if (pending.length < max) return;
-                    const list = pending.map((i) => `#${i.number}`).join(", ");
-                    return `You already hold ${pending.length} issues without your own open pull request (${list}), and the limit is ${max}. Once you've opened a pull request that names one of them in its title, description or a commit message, or given one up by commenting \`/untake\` on it, ${retry}`;
-                  }
-                  const list = held.map((i) => `#${i.number}`).join(", ");
-                  return `You already hold ${held.length} open issues here (${list}), and the limit is ${max}. Once one of them is finished, or you've given one up by commenting \`/untake\` on it, ${retry}`;
-                }
               }
             };
 
