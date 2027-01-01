@@ -311,16 +311,17 @@ test("both workflows read issue references with the same code", () => {
 
 test("only pull requests here stop a reminder or restart the inactivity timer", async () => {
   const timeline = [{ event: "assigned", assignee: { login: "alex" }, created_at: "2020-01-01T00:00:00Z" }];
-  for (const state of ["OPEN", "MERGED", "CLOSED"]) {
+  // GitHub lists a pull request elsewhere as closing the issue when it says "Fixes team/project#1".
+  for (const closes of [false, true]) for (const state of ["OPEN", "MERGED", "CLOSED"]) {
     const closedAt = state === "OPEN" ? null : new Date().toISOString();
     const run = nameWithOwner => room({
-      issues: [], timeline, pulls: { 1: [{ state, closedAt, repository: { nameWithOwner } }] },
+      issues: [], timeline, pulls: { 1: [{ closes, state, closedAt, repository: { nameWithOwner } }] },
     });
     for (const elsewhere of ["alex/project", "team/other"]) {
       const calls = await run(elsewhere);
-      assert.deepEqual(calls.map(([op, id]) => [op, id]), [["comment", 1]], `${state} in ${elsewhere}`);
+      assert.deepEqual(calls.map(([op, id]) => [op, id]), [["comment", 1]], `${state} in ${elsewhere}, closes: ${closes}`);
     }
-    assert.deepEqual(await run("Team/Project"), [], state);
+    assert.deepEqual(await run("Team/Project"), [], `${state}, closes: ${closes}`);
   }
 });
 

@@ -85,7 +85,7 @@ jobs:
               return maintainers.get(login);
             };
 
-            // Pull requests that close or mention the issue, with their author
+            // Pull requests in this repository that close or mention the issue, with their author
             // and state (OPEN, CLOSED or MERGED; a draft is OPEN).
             const pullRequests = async (number) => {
               const currentRepo = `${owner}/${repo}`.toLowerCase();
@@ -107,10 +107,8 @@ jobs:
               );
               return [
                 ...repository.issue.closedByPullRequestsReferences.nodes.map((pr) => ({ ...pr, closes: true })),
-                ...repository.issue.timelineItems.nodes
-                  .map((n) => n.source)
-                  .filter((pr) => pr?.number && pr.repository?.nameWithOwner?.toLowerCase() === currentRepo),
-              ];
+                ...repository.issue.timelineItems.nodes.map((n) => n.source),
+              ].filter((pr) => pr?.number && pr.repository.nameWithOwner.toLowerCase() === currentRepo);
             };
 
             const issues = (
